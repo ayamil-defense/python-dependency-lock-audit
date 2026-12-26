@@ -1,0 +1,7 @@
+# Synthetic dependency declarations; do not install fixtures.
+[project]
+name = "synthetic-report-demo"
+version = "0.0.0"
+dependencies = ["demo-library>=1.0,<2.0"]
+[project.optional-dependencies]
+report = ["demo-renderer~=3.2"]

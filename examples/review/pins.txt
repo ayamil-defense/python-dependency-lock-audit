@@ -1,0 +1,2 @@
+# Synthetic pin for report testing. Do not install.
+demo-library==1.4.0

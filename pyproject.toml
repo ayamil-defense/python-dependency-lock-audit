@@ -1,0 +1,5 @@
+[project]
+name = "python-dependency-lock-audit"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["packaging>=26.4,<27"]

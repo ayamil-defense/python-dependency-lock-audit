@@ -1,0 +1,318 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import lock_audit as a
+
+HASH = "a" * 64
+MANIFEST = '[project]\nname="synthetic"\ndependencies=["demo-lib>=1,<2"]\n'
+PINS = "demo-lib==1.2\n"
+
+
+class ManifestTests(unittest.TestCase):
+    def test_basic(self):
+        decl, count = a.parse_manifest(MANIFEST)
+        self.assertEqual((decl[0].name, count), ("demo-lib", 0))
+
+    def test_canonical_name(self):
+        decl, _ = a.parse_manifest(MANIFEST.replace("demo-lib", "Demo_LIB"))
+        self.assertEqual(decl[0].name, "demo-lib")
+
+    def test_static_empty(self):
+        self.assertEqual(a.parse_manifest('[project]\nname="synthetic"\n'), ([], 0))
+
+    def test_optional_extra(self):
+        data = MANIFEST + '[project.optional-dependencies]\n"Report_View" = ["demo-renderer>=2"]\n'
+        self.assertEqual(len(a.parse_manifest(data)[0]), 1)
+        decl, count = a.parse_manifest(data, ["report-view", "Report_View"])
+        self.assertEqual((len(decl), count), (2, 1))
+        self.assertIn("group[1]", decl[1].location)
+
+    def test_missing_extra(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest(MANIFEST, ["not-declared"])
+
+    def test_duplicate_extra_name(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest(MANIFEST + '[project.optional-dependencies]\nfoo_bar=[]\nfoo-bar=[]\n')
+
+    def test_unknown_manifest_structure(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest("[tool.custom]\nitems=[]")
+
+    def test_invalid_toml(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest("[project\n")
+
+    def test_dynamic(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\nname="synthetic"\ndynamic=["dependencies"]')
+
+    def test_wrong_type(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\ndependencies="demo-lib"')
+
+    def test_nonstring_requirement(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\ndependencies=[1]')
+
+    def test_invalid_requirement(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\ndependencies=["demo-lib ~~ 1"]')
+
+    def test_url_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\ndependencies=["demo-lib @ https://example.invalid/demo.whl"]')
+
+    def test_marker_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest("[project]\ndependencies=['demo-lib; python_version > \"3.10\"']")
+
+    def test_arbitrary_equality_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_manifest('[project]\ndependencies=["demo-lib===custom"]')
+
+    def test_bound_declaration_count(self):
+        with patch.object(a, "MAX_RECORDS", 1):
+            with self.assertRaises(a.InputError):
+                a.parse_manifest('[project]\ndependencies=["one","two"]')
+
+
+class LockTests(unittest.TestCase):
+    def test_basic(self):
+        result = a.parse_lock(PINS)
+        self.assertEqual(str(result["demo-lib"].version), "1.2")
+
+    def test_spaces_and_comments(self):
+        result = a.parse_lock("# comment\n\nDemo_LIB == 1.2 # note")
+        self.assertEqual(result["demo-lib"].line, 3)
+
+    def test_hash(self):
+        result = a.parse_lock(f"demo-lib==1.2 --hash=sha256:{HASH}")
+        self.assertEqual(result["demo-lib"].hashes, {HASH})
+
+    def test_continuations(self):
+        slash = chr(92)
+        source = f"demo-lib==1.2 {slash}\n  --hash=sha256:{HASH} {slash}\n  --hash=sha256:{'B'*64}\n"
+        result = a.parse_lock(source)
+        self.assertEqual((result["demo-lib"].line, len(result["demo-lib"].hashes)), (1, 2))
+
+    def test_repeated_hash_token(self):
+        result = a.parse_lock(f"demo-lib==1.2 --hash=sha256:{HASH} --hash=sha256:{HASH}")
+        self.assertEqual(len(result["demo-lib"].hashes), 1)
+
+    def test_empty_lock(self):
+        self.assertEqual(a.parse_lock("# none\n"), {})
+
+    def test_marker_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib==1.2; python_version>'3.10'")
+
+    def test_wildcard_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib==1.*")
+
+    def test_duplicate_name(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib==1.2\nDemo_Lib==1.2")
+
+    def test_unpinned(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib>=1.2")
+
+    def test_direct_url_or_file_rejected(self):
+        for source in ("demo-lib @ https://example.invalid/demo.whl", "./local.whl", "-e ./local"):
+            with self.subTest(source=source), self.assertRaises(a.InputError):
+                a.parse_lock(source)
+
+    def test_global_options_and_includes_rejected(self):
+        for source in ("-r another.txt", "-c another.txt", "--index-url https://example.invalid", "--require-hashes"):
+            with self.subTest(source=source), self.assertRaises(a.InputError):
+                a.parse_lock(source)
+
+    def test_invalid_hash_algorithm_and_length(self):
+        for h in ("md5:" + HASH, "sha256:abc", "sha256:" + "z" * 64):
+            with self.subTest(h=h), self.assertRaises(a.InputError):
+                a.parse_lock("demo-lib==1.2 --hash=" + h)
+
+    def test_extras_in_lock_rejected(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib[extra]==1.2")
+
+    def test_unfinished_continuation(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib==1.2 " + chr(92))
+
+    def test_blank_in_continuation(self):
+        with self.assertRaises(a.InputError):
+            a.parse_lock("demo-lib==1.2 " + chr(92) + "\n\n")
+
+    def test_hash_token_limit(self):
+        with patch.object(a, "MAX_HASHES_PER_RECORD", 1):
+            with self.assertRaises(a.InputError):
+                a.parse_lock(f"demo-lib==1.2 --hash=sha256:{HASH} --hash=sha256:{HASH}")
+
+    def test_lock_record_limit(self):
+        with patch.object(a, "MAX_RECORDS", 1):
+            with self.assertRaises(a.InputError):
+                a.parse_lock("one==1\ntwo==2")
+
+    def test_line_limit(self):
+        with patch.object(a, "MAX_PHYSICAL_LINES", 1):
+            with self.assertRaises(a.InputError):
+                a.parse_lock("# comment\ndemo-lib==1.2")
+
+    def test_record_length_limit(self):
+        with patch.object(a, "MAX_RECORD_LENGTH", 15):
+            with self.assertRaises(a.InputError):
+                a.parse_lock("demo-library-long==1.2")
+
+    def test_crlf_supported(self):
+        result = a.parse_lock("# fixture\r\ndemo-lib==1.2\r\n")
+        self.assertEqual(result["demo-lib"].line, 2)
+
+    def test_unusual_line_separator_rejected(self):
+        for mark in ("\r", "\x85", "\u2028", "\u2029"):
+            with self.subTest(mark=mark), self.assertRaises(a.InputError):
+                a.parse_lock("one==1" + mark + "two==2")
+
+    def test_valid_pep440_epoch_and_local(self):
+        self.assertEqual(str(a.parse_lock("demo-lib==1!2.0+local")["demo-lib"].version), "1!2.0+local")
+
+
+class AuditTests(unittest.TestCase):
+    def verify(self, manifest=MANIFEST, pins=PINS, **kwargs):
+        declarations, _ = a.parse_manifest(manifest)
+        return a.audit(declarations, a.parse_lock(pins), **kwargs)
+
+    def test_match(self):
+        findings, counts = self.verify()
+        self.assertEqual((findings, counts["distinct_direct"]), ([], 1))
+
+    def test_missing(self):
+        self.assertEqual([f.code for f in self.verify(pins="")[0]], ["LOCK001"])
+
+    def test_version_mismatch(self):
+        findings, _ = self.verify(pins="demo-lib==2.1")
+        self.assertEqual((findings[0].code, findings[0].lock_line), ("LOCK002", 1))
+
+    def test_repeated_direct_constraints_all_checked(self):
+        manifest = '[project]\ndependencies=["demo-lib>=1","Demo_Lib<1.5"]'
+        findings, counts = self.verify(manifest, "demo-lib==1.8")
+        self.assertEqual((counts["distinct_direct"], len(findings), findings[0].location),
+                         (1, 1, "project.dependencies[2]"))
+
+    def test_soft_transitive_counts(self):
+        findings, counts = self.verify(pins=PINS + "transitive-demo==1")
+        self.assertEqual((findings, counts["unlisted_pins"]), ([], 1))
+
+    def test_direct_only(self):
+        findings, _ = self.verify(pins=PINS + "transitive-demo==1", direct_only=True)
+        self.assertEqual([f.code for f in findings], ["LOCK005"])
+
+    def test_require_hash(self):
+        self.assertEqual([f.code for f in self.verify(require_hashes=True)[0]], ["LOCK004"])
+
+    def test_hash_policy_applies_unlisted(self):
+        findings, _ = self.verify(pins=f"demo-lib==1.2 --hash=sha256:{HASH}\nunlisted==1", require_hashes=True)
+        self.assertEqual((findings[0].code, findings[0].lock_line), ("LOCK004", 2))
+
+    def test_partial_hashes_fail_without_flag(self):
+        findings, _ = self.verify(pins=f"demo-lib==1.2 --hash=sha256:{HASH}\nunlisted==1")
+        self.assertEqual([f.code for f in findings], ["LOCK004"])
+
+    def test_extra_on_requirement_warning(self):
+        findings, _ = self.verify(manifest=MANIFEST.replace("demo-lib>=1", "demo-lib[feature]>=1"))
+        self.assertEqual([f.code for f in findings], ["LOCK003"])
+
+    def test_prerelease_implicit_rejected(self):
+        self.assertEqual([f.code for f in self.verify(pins="demo-lib==1.2rc1")[0]], ["LOCK002"])
+
+    def test_prerelease_explicit_allowed(self):
+        findings, _ = self.verify(manifest=MANIFEST.replace(">=1,<2", ">=1.2rc1,<2"), pins="demo-lib==1.2rc1")
+        self.assertEqual(findings, [])
+
+    def test_names_redacted(self):
+        self.assertIsNone(self.verify(pins="")[0][0].package)
+        self.assertEqual(self.verify(pins="", show_names=True)[0][0].package, "demo-lib")
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.manifest = root / "sample.toml"
+        self.lock = root / "pins.txt"
+        self.manifest.write_text(MANIFEST, encoding="utf-8")
+        self.lock.write_text(PINS, encoding="utf-8")
+
+    def cli(self, *args):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = a.main([str(self.manifest), str(self.lock), "--format", "json", *args])
+        return code, json.loads(stream.getvalue())
+
+    def test_pass(self):
+        code, report = self.cli()
+        self.assertEqual((code, report["complete"], report["schema"]), (0, True, 1))
+
+    def test_policy_fail(self):
+        self.lock.write_text("", encoding="utf-8")
+        code, report = self.cli()
+        self.assertEqual((code, report["complete"], report["severity"]["error"]), (1, True, 1))
+
+    def test_warning_threshold(self):
+        self.manifest.write_text(MANIFEST.replace("demo-lib>=1", "demo-lib[feature]>=1"), encoding="utf-8")
+        self.assertEqual(self.cli()[0], 0)
+        self.assertEqual(self.cli("--fail-on", "warning")[0], 1)
+
+    def test_input_fail_closed(self):
+        self.lock.write_text("invalid", encoding="utf-8")
+        code, report = self.cli()
+        self.assertEqual((code, report["complete"], report["counts"]), (2, False, None))
+
+    def test_missing_file(self):
+        self.lock.unlink()
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_no_raw_value_or_absolute_path(self):
+        self.lock.write_text("not-a-pin PRIVATE-MARKER", encoding="utf-8")
+        _, report = self.cli()
+        self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
+        self.assertNotIn(str(self.manifest), json.dumps(report))
+
+    def test_bad_utf8(self):
+        self.lock.write_bytes(b"\xff\x00")
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_oversized_file(self):
+        with patch.object(a, "MAX_FILE_BYTES", 4):
+            self.assertEqual(self.cli()[0], 2)
+
+    def test_file_symlink_rejected(self):
+        target = self.lock.with_name("target.txt")
+        target.write_text(PINS, encoding="utf-8")
+        self.lock.unlink()
+        try:
+            self.lock.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links unavailable")
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_ordinary_folder_rejected_as_input(self):
+        self.lock.unlink()
+        self.lock.mkdir()
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_control_char_rejected(self):
+        self.lock.write_bytes(b"demo-lib==1\x00.2")
+        self.assertEqual(self.cli()[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
