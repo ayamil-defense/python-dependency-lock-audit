@@ -2,7 +2,7 @@
 
 ## 1 · Prepare a bounded review
 
-Use two ordinary local UTF-8 files belonging to a project you own or have permission to review. The manifest must use static PEP 621 project fields; the pin text must use the narrow literal grammar described in the main README. Do not pass credentials, package repository configuration, unrelated system paths, network mounts or directory trees. The helper neither follows include lines nor resolves external references.
+Use two or, with an optional baseline, three ordinary local UTF-8 files belonging to a project you own or have permission to review. The manifest must use static PEP 621 project fields; the pin text must use the narrow literal grammar described in the main README. Do not pass credentials, package repository configuration, unrelated system paths, network mounts or directory trees. The helper neither follows include lines nor resolves external references.
 
 Install the single helper dependency using your approved package index or a pre-provisioned local Python 3.11+ environment. The included runtime requirements file carries two SHA-256 distribution fingerprints from the official Packaging 26.4 PyPI release. Package installation is separate from audit execution. Never install the synthetic example pin sets.
 
@@ -19,6 +19,14 @@ Use `--extra NAME` for each optional dependency group intentionally included in 
 When any record contains a hash, all pins must have a valid SHA-256 declaration. Add `--require-hashes` to enforce this even when none currently contain hashes. The tool accepts SHA-256 syntax only; it does not verify a package artifact or assert that any declared digest is genuine.
 
 Default policy permits pins beyond the selected direct dependencies. Do not treat these as unnecessary packages; they may be transitive. Set `--direct-only` only when the input is deliberately a direct-only pin list.
+
+### Review changes against a prior pin snapshot
+
+```sh
+python lock_audit.py examples/pass/pyproject.toml examples/pass/pins.txt --extra report --baseline-lock examples/pass/baseline-pins.txt --fail-on warning
+```
+
+The baseline must be an explicit ordinary file in exactly the same supported pin grammar. Compare files with a consistent target and intended scope. A baseline need not satisfy today's manifest; only the current file is checked for current manifest consistency. All added/removed/version-up/version-down/equivalent-version hash-set-change findings (DRIFT001–005) are warnings, so the sample returns 1 with the strict gate and 0 by default. Counts are mutually exclusive; changed versions take precedence over hash drift. A stable equivalent version and equal digest set is unchanged. Do not infer security, package provenance or appropriateness from a change, and do not automatically remove, install, or downgrade packages. Baseline parse errors return exit 2 without partial findings.
 
 ## 3 · Interpret findings
 
@@ -42,8 +50,9 @@ On PowerShell, call `.\.venv\Scripts\python.exe` directly; inspect `$LASTEXITCOD
 
 JSON schema 1:
 
-- `complete` indicates whether both inputs were successfully processed.
+- `complete` indicates whether all supplied inputs were successfully processed.
 - `counts`: number of selected declaration records, distinct direct distributions, pinned records, unlisted pins and pins with declared hashes; null on input failure.
+- `baseline_counts` (only if requested): added, removed, upgraded, downgraded, same_version_hash_changed, unchanged; null on incomplete audit.
 - `selected_extra_count`: number of distinct explicit extra groups.
 - `severity`: error and warning counts.
 - `findings`: fixed advice, code, level, structural location, optional lock line and optional normalized package name.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 — 2026-12-27
+
+- Optional `--baseline-lock` compares an explicitly supplied previous pin file to the current pins, independent of manifest coverage. Review warnings distinguish additions, removals, upgrades, downgrades and hash-set changes at equivalent versions. Stable versions/hash sets are counted; hash order and normalized equivalent versions do not generate warnings.
+- Same bounded parser and privacy rules apply to the baseline; invalid baseline input fails closed. Existing behavior and JSON keys remain unchanged without the option. Added synthetic regressions and a documented example.
+
 ## 1.0.0 — 2026-12-26
 
 - Read-only comparison of static project dependency ranges against literal exact version pins.

@@ -241,6 +241,42 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(self.verify(pins="", show_names=True)[0][0].package, "demo-lib")
 
 
+class BaselineTests(unittest.TestCase):
+    def compare(self, old, new, **kwargs):
+        return a.compare_baseline(a.parse_lock(old), a.parse_lock(new), **kwargs)
+
+    def test_all_drift_categories(self):
+        old = f"removed==1\nup==1\ndown==2\nhash==1 --hash=sha256:{HASH}\nstable==1"
+        new = "added==1\nup==2\ndown==1\nhash==1\nstable==1.0"
+        findings, counts = self.compare(old, new)
+        self.assertEqual(set(f.code for f in findings), {f"DRIFT00{i}" for i in range(1, 6)})
+        self.assertEqual(set(counts.values()), {1})
+        self.assertTrue(all(f.level == "warning" and f.package is None for f in findings))
+
+    def test_semantically_equal_normalized_versions_and_names(self):
+        self.assertEqual(self.compare("Demo_Lib==1.0", "demo-lib==1.0.0")[0], [])
+
+    def test_hash_order_and_case_ignored(self):
+        other = "b" * 64
+        old = f"item==1 --hash=sha256:{HASH} --hash=sha256:{other}"
+        new = f"item==1 --hash=sha256:{other.upper()} --hash=sha256:{HASH.upper()}"
+        self.assertEqual(self.compare(old, new)[0], [])
+
+    def test_version_change_not_double_counted_by_hash(self):
+        findings, counts = self.compare(f"item==1 --hash=sha256:{HASH}", "item==2")
+        self.assertEqual([f.code for f in findings], ["DRIFT003"])
+        self.assertEqual(counts["same_version_hash_changed"], 0)
+
+    def test_explicit_names_and_locations(self):
+        findings, _ = self.compare("# old\nDemo_Lib==1", "# new\n# line\ndemo-lib==2", show_names=True)
+        self.assertEqual((findings[0].package, findings[0].location, findings[0].lock_line),
+                         ("demo-lib", "baseline line 2", 3))
+
+    def test_empty_baselines(self):
+        self.assertEqual(self.compare("", "")[1]["unchanged"], 0)
+        self.assertEqual(self.compare("", "item==1")[1]["added"], 1)
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -260,6 +296,35 @@ class CliTests(unittest.TestCase):
     def test_pass(self):
         code, report = self.cli()
         self.assertEqual((code, report["complete"], report["schema"]), (0, True, 1))
+
+    def test_baseline_only_opt_in(self):
+        self.assertNotIn("baseline_counts", self.cli()[1])
+
+    def test_baseline_warning_threshold(self):
+        old = self.lock.with_name("old.txt")
+        old.write_text("demo-lib==1.1", encoding="utf-8")
+        code, report = self.cli("--baseline-lock", str(old))
+        self.assertEqual((code, report["baseline_counts"]["upgraded"], report["severity"]["warning"]), (0, 1, 1))
+        self.assertEqual(self.cli("--baseline-lock", str(old), "--fail-on", "warning")[0], 1)
+
+    def test_invalid_baseline_fails_closed(self):
+        old = self.lock.with_name("old.txt")
+        old.write_text("invalid PRIVATE-MARKER", encoding="utf-8")
+        code, report = self.cli("--baseline-lock", str(old))
+        self.assertEqual((code, report["complete"], report["counts"], report["baseline_counts"],
+                          report["input_error"]["source"]), (2, False, None, None, "baseline"))
+        self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
+
+    def test_missing_baseline_fails_closed(self):
+        old = self.lock.with_name("absent.txt")
+        self.assertEqual(self.cli("--baseline-lock", str(old))[0], 2)
+
+    def test_baseline_no_hash_or_version_disclosure(self):
+        old = self.lock.with_name("old.txt")
+        old.write_text(f"demo-lib==1.11111 --hash=sha256:{HASH}", encoding="utf-8")
+        _, report = self.cli("--baseline-lock", str(old))
+        for raw in ("1.11111", HASH, str(old), "demo-lib"):
+            self.assertNotIn(raw, json.dumps(report))
 
     def test_policy_fail(self):
         self.lock.write_text("", encoding="utf-8")

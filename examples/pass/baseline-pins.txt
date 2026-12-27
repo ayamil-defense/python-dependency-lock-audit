@@ -1,0 +1,3 @@
+ # Synthetic previous pins; do not install.
+demo-library==1.3.0 --hash=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+demo-renderer==3.2.1 --hash=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

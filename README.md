@@ -1,12 +1,12 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.0.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
 **Compare declared Python dependency constraints with exact, local dependency pins before a maintainer approves an update.**
 
-> Ayamil Defense · Defensive software engineering. This utility reviews two explicitly supplied, authorized local files. It never downloads or installs packages, resolves dependency graphs, runs package code, queries a vulnerability database, or modifies the inputs.
+> Ayamil Defense · Defensive software engineering. This utility reviews two or, with an optional baseline, three explicitly supplied, authorized local files. It never downloads or installs packages, resolves dependency graphs, runs package code, queries a vulnerability database, or modifies the inputs.
 
 [Quick start](#quick-start) · [Supported format](#supported-format) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
 
@@ -19,7 +19,8 @@ When a maintainer changes a direct dependency range, a separately maintained set
 | Declaration coverage | Every selected direct PEP 508 declaration has a lock entry | Complete transitive graph or activated dependency extras |
 | Version consistency | Pinned PEP 440 versions satisfy selected literal ranges and prerelease policy | Availability, compatibility beyond version constraints, or freshness |
 | Hash declarations | SHA-256 strings are syntactically valid and required consistently | Actual bytes of any artifact, hash provenance or authenticity |
-| Scope | Only two explicit, bounded local files | Platform markers, dynamic metadata, tool-specific lock formats |
+| Baseline drift | Optional previous pin comparison: additions, removals, version changes and same-version hash-set changes | Intent, package safety, authenticity or upgrade suitability |
+| Scope | Only explicit, bounded local files | Platform markers, dynamic metadata, tool-specific lock formats |
 
 ## Quick start
 
@@ -62,6 +63,7 @@ Flags:
 
 | Flag | Behavior |
 |---|---|
+| `--baseline-lock PATH` | Review changes against one explicit prior pin file, using the same bounded parser. All drift findings are warnings. |
 | `--extra NAME` | Include one declared optional group; repeat for multiple groups. Base dependencies always included. |
 | `--require-hashes` | Require at least one valid SHA-256 declaration for every pin even if no record currently contains hashes. If any pin has a hash, all pins require hashes regardless of this flag. |
 | `--direct-only` | Reject pins beyond the selected direct declarations. Use only for curated direct-only pin files, not a normal transitive lock. |
@@ -113,6 +115,11 @@ Pre-release pins are only accepted when the selected requirement explicitly enab
 | LOCK003 | Warning | Declaration includes dependency extras | Check the extra-specific transitive dependencies through a separate authorized process. |
 | LOCK004 | Error | Required SHA-256 declaration is absent | Obtain and verify approved package artifacts and their hashes through your established process. |
 | LOCK005 | Error | Unlisted pin under `--direct-only` | Confirm the curated scope or disable direct-only for a normal transitive lock. |
+| DRIFT001 | Warning | New pin | Check whether the change was intended. |
+| DRIFT002 | Warning | Removed pin | Check whether the change was intended. |
+| DRIFT003 | Warning | Version increased | Review the proposed update. |
+| DRIFT004 | Warning | Version decreased | Confirm the intended rollback. |
+| DRIFT005 | Warning | Declared hash set changed for equivalent version | Review approved artifact fingerprints. |
 
 Additional pins are counted as *unlisted*, not assumed unnecessary: they may be valid transitive packages. Duplicate normalized names, malformed pins and unsupported inputs stop the audit with input error (exit 2). They are not converted into a partial success.
 
@@ -147,6 +154,14 @@ Pins with hashes: 0; errors: 3; warnings: 0.
 
 The first command exits 0. The second deliberately exits 1. By default the report contains no raw requirements, URLs, version values, digest values, absolute paths or distribution names. `--show-names` is an explicit opt-in. Locations indicate 1-based dependency positions and starting physical lock line numbers.
 
+### Baseline drift review
+
+```sh
+python lock_audit.py examples/pass/pyproject.toml examples/pass/pins.txt --extra report --baseline-lock examples/pass/baseline-pins.txt --fail-on warning
+```
+
+The synthetic fixture produces one `DRIFT003` warning (one version increase), one unchanged pin and exit 1 with the strict warning gate. Without `--fail-on warning`, drift warnings alone exit 0. Compare prior and current files for the same intended target and dependency scope; a scope change may explain additions or removals. The historical file is parsed, not judged against today's manifest. Changed versions take precedence over digest changes in the mutually exclusive summary; equal-version hash omissions, additions or replacements all trigger DRIFT005. Ordering, duplicate digest tokens, digest capitalization and PEP 440 equivalent version spellings do not trigger drift. Neither version direction nor digest drift establishes security or authenticity. Default names and actual values stay private; reports identify baseline/current lines.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -155,7 +170,7 @@ The first command exits 0. The second deliberately exits 1. By default the repor
 | 1 | Complete audit, review findings at selected threshold |
 | 2 | Input error, unsupported format, unreadable/oversized file, comparison failure or unavailable dependency; audit incomplete |
 
-JSON reports have a `schema` number, `complete`, `counts`, `selected_extra_count`, `severity`, `findings`, `input_error` and `exit_code`. A failed input returns `complete: false` and null counts. Treat the process exit code as authoritative.
+JSON reports have a `schema` number, `complete`, `counts`, `selected_extra_count`, `severity`, `findings`, `input_error` and `exit_code`. A failed input returns `complete: false` and null counts. Only with `--baseline-lock`, JSON also includes `baseline_counts` (six mutually exclusive counts, null on incomplete audit). The existing schema and keys remain unchanged without the option. Treat the process exit code as authoritative.
 
 ## Scope
 
@@ -184,7 +199,7 @@ lock_audit.py                          bounded parser, comparisons, CLI
 pyproject.toml                         static runtime declaration
 requirements.txt                       pinned helper, with distribution digests
 tests/test_lock_audit.py               synthetic regression suite
-examples/pass/                        synthetic clean fixture
+examples/pass/                        synthetic clean and previous-pin fixtures
 examples/review/                      synthetic review fixture
 docs/OPERATING_GUIDE.md                detailed operator guidance
 .github/workflows/tests.yml            multi-platform CI

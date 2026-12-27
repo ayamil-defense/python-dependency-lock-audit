@@ -18,7 +18,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -298,10 +298,39 @@ def audit(declarations, locked, *, require_hashes=False, direct_only=False, show
                       "pins_with_hashes": sum(bool(pin.hashes) for pin in locked.values())}
 
 
+def compare_baseline(previous, current, *, show_names=False):
+    """Review two explicit parsed pin inventories; never resolve or verify artifacts."""
+    counts = dict.fromkeys(("added", "removed", "upgraded", "downgraded",
+                            "same_version_hash_changed", "unchanged"), 0)
+    findings = []
+    def add(code, category, before, after, advice):
+        counts[category] += 1
+        name = (after or before).name if show_names else None
+        loc = f"baseline line {before.line}" if before else "baseline"
+        findings.append(Finding(code, "warning", loc, after.line if after else None, advice, name))
+    for name in sorted(previous.keys() | current.keys()):
+        before, after = previous.get(name), current.get(name)
+        if before is None:
+            add("DRIFT001", "added", before, after, "New pin; confirm the dependency change.")
+        elif after is None:
+            add("DRIFT002", "removed", before, after, "Removed pin; confirm the dependency change.")
+        elif after.version > before.version:
+            add("DRIFT003", "upgraded", before, after, "Version increased; review the proposed update.")
+        elif after.version < before.version:
+            add("DRIFT004", "downgraded", before, after, "Version decreased; confirm the intended rollback.")
+        elif after.hashes != before.hashes:
+            add("DRIFT005", "same_version_hash_changed", before, after,
+                "Hash declarations changed for an equivalent version; review approved artifact fingerprints.")
+        else:
+            counts["unchanged"] += 1
+    return findings, counts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="explicit authorized pyproject.toml path")
     parser.add_argument("lock", type=Path, help="explicit authorized narrow pinned requirements file")
+    parser.add_argument("--baseline-lock", type=Path, help="compare one explicit older pin file; report review warnings for drift")
     parser.add_argument("--extra", action="append", default=[], help="include one named optional dependency group; repeat")
     parser.add_argument("--require-hashes", action="store_true", help="require at least one SHA-256 declaration per pin, even when none are hashed")
     parser.add_argument("--direct-only", action="store_true", help="reject pins beyond selected direct declarations")
@@ -314,22 +343,35 @@ def main(argv=None):
     counts = None
     selected = None
     failure = None
+    baseline_counts = None
     try:
         if Requirement is None:
             raise InputError("tool", None, "install the pinned packaging dependency first")
         declarations, selected = parse_manifest(read_text(args.manifest, "manifest"), args.extra)
         locked = parse_lock(read_text(args.lock, "lock"))
+        if args.baseline_lock is not None:
+            try:
+                previous = parse_lock(read_text(args.baseline_lock, "baseline"))
+            except InputError as exc:
+                raise InputError("baseline", exc.location, exc.reason) from exc
+            drift, baseline_counts = compare_baseline(previous, locked, show_names=args.show_names)
         findings, counts = audit(declarations, locked, require_hashes=args.require_hashes,
                                 direct_only=args.direct_only, show_names=args.show_names)
+        if args.baseline_lock is not None:
+            findings.extend(drift)
     except InputError as exc:
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
+        findings, counts, baseline_counts = [], None, None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
     if args.format == "json":
-        print(json.dumps({"schema": 1, "complete": failure is None, "counts": counts,
+        report = {"schema": 1, "complete": failure is None, "counts": counts,
                           "selected_extra_count": selected, "severity": severity,
                           "findings": [asdict(f) for f in findings], "input_error": failure,
-                          "exit_code": exit_code}, ensure_ascii=True, indent=2))
+                          "exit_code": exit_code}
+        if args.baseline_lock is not None:
+            report["baseline_counts"] = baseline_counts
+        print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
         if failure:
             print(f"INPUT {failure['source']} {failure['location']}: {failure['message']}")
@@ -340,6 +382,8 @@ def main(argv=None):
                 print(f"{f.level.upper()} {f.code} {f.location}{line}{name}: {f.advice}")
             print(f"Declarations: {counts['declarations']}; distinct direct: {counts['distinct_direct']}; pinned: {counts['locked']}; unlisted: {counts['unlisted_pins']}.")
             print(f"Pins with hashes: {counts['pins_with_hashes']}; errors: {severity['error']}; warnings: {severity['warning']}.")
+        if baseline_counts is not None:
+            print("Baseline drift: " + "; ".join(f"{key}={value}" for key, value in baseline_counts.items()) + ".")
     return exit_code
 
 
