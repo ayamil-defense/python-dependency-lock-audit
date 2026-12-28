@@ -20,6 +20,16 @@ When any record contains a hash, all pins must have a valid SHA-256 declaration.
 
 Default policy permits pins beyond the selected direct dependencies. Do not treat these as unnecessary packages; they may be transitive. Set `--direct-only` only when the input is deliberately a direct-only pin list.
 
+### Include development dependencies
+
+Run `--group NAME` for each explicitly selected local PEP 735 group, in addition to base project requirements and any `--extra` groups. For example:
+
+```sh
+python lock_audit.py examples/groups/pyproject.toml examples/groups/pins.txt --group dev --direct-only --require-hashes --fail-on warning
+```
+
+The synthetic fixture combines a base requirement with a selected development group and a nested literal include. Normalized group names are unique, and repeated requirements remain independently checked. Missing references, invalid reachable items, cycles and depth/work limits cause incomplete exit 2. Unknown formats, environment markers and direct URLs remain outside this audit. The parser requires a static project table and never runs tasks or installs development packages.
+
 ### Review changes against a prior pin snapshot
 
 ```sh
@@ -53,6 +63,7 @@ JSON schema 1:
 - `complete` indicates whether all supplied inputs were successfully processed.
 - `counts`: number of selected declaration records, distinct direct distributions, pinned records, unlisted pins and pins with declared hashes; null on input failure.
 - `baseline_counts` (only if requested): added, removed, upgraded, downgraded, same_version_hash_changed, unchanged; null on incomplete audit.
+- `selected_group_count` (only with `--group`): distinct explicitly selected group names, null on incomplete audit; included groups are not counted as explicit selections.
 - `selected_extra_count`: number of distinct explicit extra groups.
 - `severity`: error and warning counts.
 - `findings`: fixed advice, code, level, structural location, optional lock line and optional normalized package name.

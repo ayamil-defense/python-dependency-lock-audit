@@ -1,6 +1,6 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.1.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
@@ -64,6 +64,7 @@ Flags:
 | Flag | Behavior |
 |---|---|
 | `--baseline-lock PATH` | Review changes against one explicit prior pin file, using the same bounded parser. All drift findings are warnings. |
+| `--group NAME` | Include a selected local PEP 735 dependency group (repeatable), expanding literal includes in order. |
 | `--extra NAME` | Include one declared optional group; repeat for multiple groups. Base dependencies always included. |
 | `--require-hashes` | Require at least one valid SHA-256 declaration for every pin even if no record currently contains hashes. If any pin has a hash, all pins require hashes regardless of this flag. |
 | `--direct-only` | Reject pins beyond the selected direct declarations. Use only for curated direct-only pin files, not a normal transitive lock. |
@@ -91,6 +92,24 @@ report = ["demo-renderer~=3.2"]
 Dependency extras such as `demo-library[feature]` are accepted as a base distribution constraint with a warning; that feature's additional dependencies are **not** resolved.
 
 Environment markers, direct URLs, arbitrary equality (`===`) and dynamic dependency declarations are rejected as unsupported input instead of silently ignored. Optional groups not selected are not audited.
+
+### Development dependency groups
+
+Use `--group NAME` to review local testing, linting or documentation requirements stored in the top-level `[dependency-groups]` table (PEP 735). The tool still requires a static `[project]` table. Base declarations and explicitly selected extras remain included. Groups can reference another group using a literal include, for example:
+
+```toml
+[dependency-groups]
+lint = ["demo-linter>=2,<3"]
+dev = [{include-group = "lint"}, "demo-tester>=4,<5"]
+```
+
+Names are normalized; repeated command-line selections are counted once, but repeated includes/declarations preserve every constraint. Selected group content is expanded in order, including nested references. Unknown selected/included names, normalized name collisions, invalid reached entries and cycles fail with exit 2. Unselected group content is not expanded or checked, apart from name validation when groups are selected. No groups are processed without the flag. The total declaration limit still applies; expansion is bounded to depth 32 and 50,000 group visits and entry steps combined. Marker and URL restrictions are unchanged.
+
+```sh
+python lock_audit.py examples/groups/pyproject.toml examples/groups/pins.txt --group dev --direct-only --require-hashes --fail-on warning
+```
+
+This synthetic example exits 0 with three distinct direct declarations (one base and two group dependencies). With `--group`, text reports the selected unique group count; JSON adds `selected_group_count` (null on incomplete audit), without changing existing keys.
 
 ### Pin text
 
@@ -179,7 +198,7 @@ JSON reports have a `schema` number, `complete`, `counts`, `selected_extra_count
 - No recursive scanning, includes, credential lookup, environment inspection or interpolation.
 - Ordinary files and directories only. Symbolic links and reparse points are rejected; Windows UNC/device paths are unsupported. Mapped or mounted network filesystems are outside intended use. Stable file metadata is checked without claiming snapshot isolation from concurrent directory swaps.
 - At most 4 MiB per file, 10,000 selected declarations/pins/groups, 50,000 physical lock lines, 16,384-character logical lock records, 4,096-character declaration strings, 200-character names, 256-character versions and 128 hash tokens per record. Inputs must be UTF-8 (BOM allowed), with LF or CRLF line boundaries for lock text.
-- Does not evaluate platform/Python version markers, package extras/transitive closure, dependency groups from other metadata sections, build-system requirements, Poetry/uv/Pipenv/PEP 751 lock structures, package index identity, available artifacts, signatures, vulnerability status, licenses or actual hash integrity.
+- Does not evaluate platform/Python version markers, package extras/transitive closure, unselected groups, dependency groups defined by other tools, build-system requirements, Poetry/uv/Pipenv/PEP 751 lock structures, package index identity, available artifacts, signatures, vulnerability status, licenses or actual hash integrity.
 - A pass is a consistency result, not proof of a complete dependency graph or security.
 
 ## Testing
@@ -200,6 +219,7 @@ pyproject.toml                         static runtime declaration
 requirements.txt                       pinned helper, with distribution digests
 tests/test_lock_audit.py               synthetic regression suite
 examples/pass/                        synthetic clean and previous-pin fixtures
+examples/groups/                      synthetic nested development group fixture
 examples/review/                      synthetic review fixture
 docs/OPERATING_GUIDE.md                detailed operator guidance
 .github/workflows/tests.yml            multi-platform CI
@@ -209,6 +229,7 @@ CHANGELOG.md                           version history
 ## References
 
 - [Python Packaging: pyproject.toml specification](https://packaging.python.org/en/latest/specifications/pyproject-toml/)
+- [Python Packaging: dependency groups](https://packaging.python.org/en/latest/specifications/dependency-groups/)
 - [Python Packaging: requirement specifiers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/)
 - [Packaging version specifiers](https://packaging.pypa.io/en/stable/specifiers.html)
 - [pip requirements file format](https://pip.pypa.io/en/stable/reference/requirements-file-format/)

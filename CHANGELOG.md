@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 — 2026-12-28
+
+- Opt-in `--group NAME` checks selected local PEP 735 development dependency groups against current pins alongside static project dependencies and selected extras.
+- Nested literal group includes preserve repeated constraints, with bounded visits/depth, normalized names, cycle and unknown-group rejection, sanitized structural findings and unchanged default behavior.
+- Added synthetic group fixture, tests and operator documentation; no resolver, marker evaluation, or external lookups.
+
 ## 1.1.0 — 2026-12-27
 
 - Optional `--baseline-lock` compares an explicitly supplied previous pin file to the current pins, independent of manifest coverage. Review warnings distinguish additions, removals, upgrades, downgrades and hash-set changes at equivalent versions. Stable versions/hash sets are counted; hash order and normalized equivalent versions do not generate warnings.

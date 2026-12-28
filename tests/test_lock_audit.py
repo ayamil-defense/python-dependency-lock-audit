@@ -241,6 +241,67 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(self.verify(pins="", show_names=True)[0][0].package, "demo-lib")
 
 
+class DependencyGroupTests(unittest.TestCase):
+    def parse(self, groups, requested=("dev",), extras=()):
+        return a.parse_manifest(MANIFEST + "\n[dependency-groups]\n" + groups, extras, requested)[0]
+
+    def test_default_ignores_group_table(self):
+        self.assertEqual(len(self.parse('dev = [12]', ())), 1)
+
+    def test_nested_includes_preserve_order_and_repeated_constraints(self):
+        declarations = self.parse('dev = ["second>=2", {include-group="base"}, "third"]\nbase = ["second<3"]')
+        self.assertEqual([x.name for x in declarations], ["demo-lib", "second", "second", "third"])
+        findings, _ = a.audit(declarations, a.parse_lock("demo-lib==1.2\nsecond==3\nthird==1"))
+        self.assertEqual([x.code for x in findings], ["LOCK002"])
+        self.assertEqual(findings[0].location, "dependency-groups.group[2][1]")
+
+    def test_normalized_selection_deduplicated(self):
+        self.assertEqual(len(self.parse('DEV_Test = ["second"]', ("dev-test", "DEV.test"))), 2)
+
+    def test_duplicate_normalized_group_rejected(self):
+        with self.assertRaises(a.InputError):
+            self.parse('dev = []\nDEV = []')
+
+    def test_includes_repeated_in_distinct_branches(self):
+        result = self.parse('dev = [{include-group="base"}, {include-group="base"}]\nbase = ["second"]')
+        self.assertEqual([x.name for x in result], ["demo-lib", "second", "second"])
+
+    def test_missing_group(self):
+        for source in ('other = []', 'dev = [{include-group="missing"}]'):
+            with self.subTest(source=source), self.assertRaises(a.InputError):
+                self.parse(source)
+
+    def test_cycles(self):
+        for source in ('dev = [{include-group="DEV"}]', 'dev = [{include-group="base"}]\nbase = [{include-group="dev"}]'):
+            with self.subTest(source=source), self.assertRaises(a.InputError):
+                self.parse(source)
+
+    def test_unknown_or_malformed_items(self):
+        for source in ('dev = "second"', 'dev = [42]', 'dev = [{other="base"}]',
+                       'dev = [{include-group="base", other="x"}]', 'dev = [{include-group=3}]'):
+            with self.subTest(source=source), self.assertRaises(a.InputError):
+                self.parse(source)
+
+    def test_markers_still_rejected(self):
+        with self.assertRaises(a.InputError):
+            self.parse("""dev = ['second; python_version>"3.10"']""")
+
+    def test_unselected_items_not_expanded(self):
+        self.assertEqual(len(self.parse('dev = ["second"]\nunused = [{include-group="missing"}]')), 2)
+
+    def test_depth_limit(self):
+        with patch.object(a, "MAX_GROUP_DEPTH", 1), self.assertRaises(a.InputError):
+            self.parse('dev = [{include-group="base"}]\nbase = []')
+
+    def test_work_limit_with_empty_includes(self):
+        with patch.object(a, "MAX_GROUP_STEPS", 3), self.assertRaises(a.InputError):
+            self.parse('dev = [{include-group="base"}, {include-group="base"}]\nbase = []')
+
+    def test_declaration_limit_counts_base(self):
+        with patch.object(a, "MAX_RECORDS", 2), self.assertRaises(a.InputError):
+            self.parse('dev = ["second", "third"]')
+
+
 class BaselineTests(unittest.TestCase):
     def compare(self, old, new, **kwargs):
         return a.compare_baseline(a.parse_lock(old), a.parse_lock(new), **kwargs)
@@ -296,6 +357,18 @@ class CliTests(unittest.TestCase):
     def test_pass(self):
         code, report = self.cli()
         self.assertEqual((code, report["complete"], report["schema"]), (0, True, 1))
+
+    def test_groups_only_opt_in(self):
+        self.assertNotIn("selected_group_count", self.cli()[1])
+        self.manifest.write_text(MANIFEST + '\n[dependency-groups]\ndev = ["second"]', encoding="utf-8")
+        code, report = self.cli("--group", "dev")
+        self.assertEqual((code, report["selected_group_count"], report["findings"][0]["code"]), (1, 1, "LOCK001"))
+        self.assertNotIn("second", json.dumps(report))
+
+    def test_invalid_group_fails_closed(self):
+        code, report = self.cli("--group", "PRIVATE-MARKER")
+        self.assertEqual((code, report["complete"], report["selected_group_count"]), (2, False, None))
+        self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
 
     def test_baseline_only_opt_in(self):
         self.assertNotIn("baseline_counts", self.cli()[1])

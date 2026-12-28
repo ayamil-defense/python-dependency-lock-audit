@@ -18,7 +18,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -26,6 +26,8 @@ MAX_RECORD_LENGTH = 16_384
 MAX_DECLARATION_LENGTH = 4_096
 MAX_NAME_LENGTH = 200
 MAX_HASHES_PER_RECORD = 128
+MAX_GROUP_DEPTH = 32
+MAX_GROUP_STEPS = 50_000
 NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
 PIN = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*==\s*([^\s]+)(?:\s+(.*))?\Z")
 HASH = re.compile(r"--hash=sha256:([0-9a-fA-F]{64})\Z")
@@ -129,7 +131,69 @@ def parse_declaration(raw, loc):
     return Declaration(name, requirement, loc)
 
 
-def parse_manifest(source, extras=()):
+def expand_dependency_groups(obj, requested, records):
+    """Expand selected local PEP 735 groups with finite work and structural locations."""
+    raw = obj.get("dependency-groups", {})
+    if not isinstance(raw, dict):
+        raise InputError("manifest", "dependency-groups", "expected a table")
+    groups = {}
+    for i, (name, values) in enumerate(raw.items(), 1):
+        loc = f"dependency-groups.group[{i}]"
+        if i > MAX_RECORDS:
+            raise InputError("manifest", loc, "group limit exceeded")
+        normalized = normalized_name(name, "manifest", loc)
+        if normalized in groups:
+            raise InputError("manifest", loc, "duplicate normalized dependency group name")
+        groups[normalized] = (i, values)
+    selected = {}
+    for i, name in enumerate(requested, 1):
+        loc = f"group[{i}]"
+        if i > MAX_RECORDS:
+            raise InputError("manifest", loc, "selected group limit exceeded")
+        normalized = normalized_name(name, "manifest", loc)
+        if normalized not in groups:
+            raise InputError("manifest", loc, "selected dependency group is not declared")
+        selected.setdefault(normalized, None)
+
+    steps = 0
+    active = set()
+    def expand(name, depth, source):
+        nonlocal steps
+        steps += 1
+        if steps > MAX_GROUP_STEPS or depth > MAX_GROUP_DEPTH:
+            raise InputError("manifest", source, "dependency group expansion limit exceeded")
+        if name in active:
+            raise InputError("manifest", source, "dependency group include cycle")
+        if name not in groups:
+            raise InputError("manifest", source, "included dependency group is not declared")
+        i, values = groups[name]
+        prefix = f"dependency-groups.group[{i}]"
+        if not isinstance(values, list):
+            raise InputError("manifest", prefix, "expected a list of requirements or includes")
+        active.add(name)
+        try:
+            for j, entry in enumerate(values, 1):
+                loc = f"{prefix}[{j}]"
+                steps += 1
+                if steps > MAX_GROUP_STEPS:
+                    raise InputError("manifest", loc, "dependency group expansion limit exceeded")
+                if isinstance(entry, dict):
+                    if set(entry) != {"include-group"}:
+                        raise InputError("manifest", loc, "only literal include-group entries are supported")
+                    target = normalized_name(entry["include-group"], "manifest", loc)
+                    expand(target, depth + 1, loc)
+                else:
+                    if len(records) >= MAX_RECORDS:
+                        raise InputError("manifest", loc, "declaration limit exceeded")
+                    records.append(parse_declaration(entry, loc))
+        finally:
+            active.remove(name)
+
+    for name in selected:
+        expand(name, 1, "dependency-groups")
+
+
+def parse_manifest(source, extras=(), dependency_groups=()):
     try:
         obj = tomllib.loads(source)
     except (ValueError, OverflowError, RecursionError) as exc:
@@ -181,6 +245,8 @@ def parse_manifest(source, extras=()):
     for extra in selected:
         i, values = groups[extra]
         add(values, f"project.optional-dependencies.group[{i}]")
+    if dependency_groups:
+        expand_dependency_groups(obj, dependency_groups, records)
     return records, len(selected)
 
 
@@ -332,6 +398,7 @@ def main(argv=None):
     parser.add_argument("lock", type=Path, help="explicit authorized narrow pinned requirements file")
     parser.add_argument("--baseline-lock", type=Path, help="compare one explicit older pin file; report review warnings for drift")
     parser.add_argument("--extra", action="append", default=[], help="include one named optional dependency group; repeat")
+    parser.add_argument("--group", action="append", default=[], help="include a named local PEP 735 dependency group; repeat")
     parser.add_argument("--require-hashes", action="store_true", help="require at least one SHA-256 declaration per pin, even when none are hashed")
     parser.add_argument("--direct-only", action="store_true", help="reject pins beyond selected direct declarations")
     parser.add_argument("--show-names", action="store_true", help="include normalized package names (may be private)")
@@ -347,7 +414,7 @@ def main(argv=None):
     try:
         if Requirement is None:
             raise InputError("tool", None, "install the pinned packaging dependency first")
-        declarations, selected = parse_manifest(read_text(args.manifest, "manifest"), args.extra)
+        declarations, selected = parse_manifest(read_text(args.manifest, "manifest"), args.extra, args.group)
         locked = parse_lock(read_text(args.lock, "lock"))
         if args.baseline_lock is not None:
             try:
@@ -371,6 +438,8 @@ def main(argv=None):
                           "exit_code": exit_code}
         if args.baseline_lock is not None:
             report["baseline_counts"] = baseline_counts
+        if args.group:
+            report["selected_group_count"] = None if failure else len({canonicalize_name(name) for name in args.group})
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
         if failure:
@@ -382,6 +451,8 @@ def main(argv=None):
                 print(f"{f.level.upper()} {f.code} {f.location}{line}{name}: {f.advice}")
             print(f"Declarations: {counts['declarations']}; distinct direct: {counts['distinct_direct']}; pinned: {counts['locked']}; unlisted: {counts['unlisted_pins']}.")
             print(f"Pins with hashes: {counts['pins_with_hashes']}; errors: {severity['error']}; warnings: {severity['warning']}.")
+        if args.group and failure is None:
+            print(f"Selected dependency groups: {len({canonicalize_name(name) for name in args.group})}.")
         if baseline_counts is not None:
             print("Baseline drift: " + "; ".join(f"{key}={value}" for key, value in baseline_counts.items()) + ".")
     return exit_code
