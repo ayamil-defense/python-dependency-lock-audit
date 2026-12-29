@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 — 2026-12-29
+
+- Add opt-in operator-mapped local artifact integrity checks against current-pin SHA-256 declarations, with bounded streaming, explicit limits, sanitized findings, and unchanged default report schema.
+- Add synthetic offline CLI example, regression coverage, and PowerShell instructions. No installation, archive parsing, network access, or dependency resolution.
+
 ## 1.2.0 — 2026-12-28
 
 - Opt-in `--group NAME` checks selected local PEP 735 development dependency groups against current pins alongside static project dependencies and selected extras.

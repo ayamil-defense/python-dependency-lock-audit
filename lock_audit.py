@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -28,6 +29,10 @@ MAX_NAME_LENGTH = 200
 MAX_HASHES_PER_RECORD = 128
 MAX_GROUP_DEPTH = 32
 MAX_GROUP_STEPS = 50_000
+MAX_ARTIFACTS = 32
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+MAX_TOTAL_ARTIFACT_BYTES = 256 * 1024 * 1024
+ARTIFACT_CHUNK_BYTES = 64 * 1024
 NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
 PIN = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*==\s*([^\s]+)(?:\s+(.*))?\Z")
 HASH = re.compile(r"--hash=sha256:([0-9a-fA-F]{64})\Z")
@@ -392,10 +397,89 @@ def compare_baseline(previous, current, *, show_names=False):
     return findings, counts
 
 
+def hash_local_artifact(path, location, remaining):
+    """Hash opaque bytes from one explicit file, without opening archive members."""
+    role = "artifact"
+    path = Path(os.path.abspath(path))
+    if os.name == "nt" and path.drive.startswith(chr(92) * 2):
+        raise InputError(role, location, "UNC/device paths are not supported")
+    limit = min(MAX_ARTIFACT_BYTES, remaining)
+    try:
+        for parent in reversed(path.parents):
+            st = parent.lstat()
+            if not stat.S_ISDIR(st.st_mode) or is_reparse(st):
+                raise InputError(role, location, "ordinary parent directories required")
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or is_reparse(before) or before.st_size > limit:
+            raise InputError(role, location, "ordinary file within artifact byte budgets required")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags |= getattr(os, "O_BINARY", 0)
+        digest = hashlib.sha256()
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or is_reparse(opened)
+                    or opened.st_size > limit
+                    or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                raise InputError(role, location, "artifact changed or exceeded a byte budget")
+            size = 0
+            while True:
+                chunk = stream.read(min(ARTIFACT_CHUNK_BYTES, limit - size + 1))
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise InputError(role, location, "artifact exceeded a byte budget")
+                digest.update(chunk)
+            after = os.fstat(stream.fileno())
+            if (size != opened.st_size or (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                    != (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)):
+                raise InputError(role, location, "artifact changed during read")
+        return digest.hexdigest(), size
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, InputError):
+            raise
+        raise InputError(role, location, "cannot hash a bounded local artifact") from exc
+
+
+def verify_artifacts(requested, locked, *, show_names=False):
+    """Compare operator-mapped artifact bytes to hashes from the selected pin."""
+    counts = dict.fromkeys(("supplied", "matched", "mismatched", "no_declared_hash"), 0)
+    if len(requested) > MAX_ARTIFACTS:
+        raise InputError("artifact", None, "artifact count limit exceeded")
+    validated = []
+    for index, (raw_name, path) in enumerate(requested, 1):
+        loc = f"artifact[{index}]"
+        name = normalized_name(raw_name, "artifact", loc)
+        if name not in locked:
+            raise InputError("artifact", loc, "selected distribution is not pinned")
+        validated.append((loc, name, path))
+    findings = []
+    remaining = MAX_TOTAL_ARTIFACT_BYTES
+    for loc, name, path in validated:
+        pin = locked[name]
+        digest, size = hash_local_artifact(path, loc, remaining)
+        remaining -= size
+        counts["supplied"] += 1
+        if not pin.hashes:
+            counts["no_declared_hash"] += 1
+            findings.append(Finding("ARTIFACT001", "error", loc, pin.line,
+                                    "Mapped pin has no declared SHA-256 hash.", name if show_names else None))
+        elif digest not in pin.hashes:
+            counts["mismatched"] += 1
+            findings.append(Finding("ARTIFACT002", "error", loc, pin.line,
+                                    "Supplied artifact bytes do not match any hash declared for the mapped pin.",
+                                    name if show_names else None))
+        else:
+            counts["matched"] += 1
+    return findings, counts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="explicit authorized pyproject.toml path")
     parser.add_argument("lock", type=Path, help="explicit authorized narrow pinned requirements file")
+    parser.add_argument("--artifact", nargs=2, action="append", default=[], metavar=("NAME", "PATH"),
+                        help="check explicit local artifact bytes against a named current pin; repeat")
     parser.add_argument("--baseline-lock", type=Path, help="compare one explicit older pin file; report review warnings for drift")
     parser.add_argument("--extra", action="append", default=[], help="include one named optional dependency group; repeat")
     parser.add_argument("--group", action="append", default=[], help="include a named local PEP 735 dependency group; repeat")
@@ -411,6 +495,7 @@ def main(argv=None):
     selected = None
     failure = None
     baseline_counts = None
+    artifact_counts = None
     try:
         if Requirement is None:
             raise InputError("tool", None, "install the pinned packaging dependency first")
@@ -426,9 +511,12 @@ def main(argv=None):
                                 direct_only=args.direct_only, show_names=args.show_names)
         if args.baseline_lock is not None:
             findings.extend(drift)
+        if args.artifact:
+            artifact_findings, artifact_counts = verify_artifacts(args.artifact, locked, show_names=args.show_names)
+            findings.extend(artifact_findings)
     except InputError as exc:
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
-        findings, counts, baseline_counts = [], None, None
+        findings, counts, baseline_counts, artifact_counts = [], None, None, None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
     if args.format == "json":
@@ -436,6 +524,8 @@ def main(argv=None):
                           "selected_extra_count": selected, "severity": severity,
                           "findings": [asdict(f) for f in findings], "input_error": failure,
                           "exit_code": exit_code}
+        if args.artifact:
+            report["artifact_counts"] = artifact_counts
         if args.baseline_lock is not None:
             report["baseline_counts"] = baseline_counts
         if args.group:
@@ -453,6 +543,8 @@ def main(argv=None):
             print(f"Pins with hashes: {counts['pins_with_hashes']}; errors: {severity['error']}; warnings: {severity['warning']}.")
         if args.group and failure is None:
             print(f"Selected dependency groups: {len({canonicalize_name(name) for name in args.group})}.")
+        if artifact_counts is not None:
+            print("Artifacts: " + "; ".join(f"{key}={value}" for key, value in artifact_counts.items()) + ".")
         if baseline_counts is not None:
             print("Baseline drift: " + "; ".join(f"{key}={value}" for key, value in baseline_counts.items()) + ".")
     return exit_code

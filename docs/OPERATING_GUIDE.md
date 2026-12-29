@@ -2,9 +2,19 @@
 
 ## 1 · Prepare a bounded review
 
-Use two or, with an optional baseline, three ordinary local UTF-8 files belonging to a project you own or have permission to review. The manifest must use static PEP 621 project fields; the pin text must use the narrow literal grammar described in the main README. Do not pass credentials, package repository configuration, unrelated system paths, network mounts or directory trees. The helper neither follows include lines nor resolves external references.
+Use explicit ordinary local UTF-8 manifest and pin files belonging to a project you own or have permission to review. The manifest must use static PEP 621 project fields; the pin text must use the narrow literal grammar described in the main README. Do not pass credentials, package repository configuration, unrelated system paths, network mounts or directory trees. The helper neither follows include lines nor resolves external references.
 
 Install the single helper dependency using your approved package index or a pre-provisioned local Python 3.11+ environment. The included runtime requirements file carries two SHA-256 distribution fingerprints from the official Packaging 26.4 PyPI release. Package installation is separate from audit execution. Never install the synthetic example pin sets.
+
+## Optional artifact integrity gate
+
+Pass an explicitly authorized local artifact with `--artifact NAME PATH`. Repeat for each reviewed file. The operator supplies the association to a current pin; the tool does not read archive metadata or infer identity. File bytes are hashed as opaque data, compared with one of the mapped pin's SHA-256 declarations, and discarded. No extraction, package execution, installation, discovery, or network access occurs.
+
+```powershell
+.\.venv\Scripts\python.exe lock_audit.py examples\artifact\pyproject.toml examples\artifact\pins.txt --artifact demo-library examples\artifact\sample.txt --format json
+```
+
+The synthetic text fixture exits 0. A mismatch or missing pin hash exits 1; unknown pin, unreadable/unstable artifact, link or exceeded byte budget exits 2. Maximum 32 explicit artifacts, each 64 MiB, total 256 MiB. Reports show positional findings and aggregate counts, not paths, digest values, file bytes or package names unless names are requested. A match is not proof of package provenance, identity or safety.
 
 ## 2 · Select the review policy
 

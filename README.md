@@ -1,12 +1,12 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.2.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
 **Compare declared Python dependency constraints with exact, local dependency pins before a maintainer approves an update.**
 
-> Ayamil Defense · Defensive software engineering. This utility reviews two or, with an optional baseline, three explicitly supplied, authorized local files. It never downloads or installs packages, resolves dependency graphs, runs package code, queries a vulnerability database, or modifies the inputs.
+> Ayamil Defense · Defensive software engineering. This utility reviews explicitly supplied, authorized local manifest, pin, optional baseline and optional artifact files. It never downloads or installs packages, resolves dependency graphs, runs package code, queries a vulnerability database, or modifies the inputs.
 
 [Quick start](#quick-start) · [Supported format](#supported-format) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
 
@@ -18,7 +18,8 @@ When a maintainer changes a direct dependency range, a separately maintained set
 |---|---|---|
 | Declaration coverage | Every selected direct PEP 508 declaration has a lock entry | Complete transitive graph or activated dependency extras |
 | Version consistency | Pinned PEP 440 versions satisfy selected literal ranges and prerelease policy | Availability, compatibility beyond version constraints, or freshness |
-| Hash declarations | SHA-256 strings are syntactically valid and required consistently | Actual bytes of any artifact, hash provenance or authenticity |
+| Hash declarations | SHA-256 strings are syntactically valid and required consistently | Actual bytes unless separately supplied; hash provenance or authenticity |
+| Artifact bytes | Optional explicit operator-mapped files compared with declared SHA-256 hashes | Artifact metadata, provenance, safety, or authenticity |
 | Baseline drift | Optional previous pin comparison: additions, removals, version changes and same-version hash-set changes | Intent, package safety, authenticity or upgrade suitability |
 | Scope | Only explicit, bounded local files | Platform markers, dynamic metadata, tool-specific lock formats |
 
@@ -63,6 +64,7 @@ Flags:
 
 | Flag | Behavior |
 |---|---|
+| `--artifact NAME PATH` | Verify one explicit local opaque file against SHA-256 hashes declared for a named current pin; repeat as needed. |
 | `--baseline-lock PATH` | Review changes against one explicit prior pin file, using the same bounded parser. All drift findings are warnings. |
 | `--group NAME` | Include a selected local PEP 735 dependency group (repeatable), expanding literal includes in order. |
 | `--extra NAME` | Include one declared optional group; repeat for multiple groups. Base dependencies always included. |
@@ -71,6 +73,24 @@ Flags:
 | `--fail-on warning` | Treat warnings as gate failures. Default fails only errors. |
 | `--show-names` | Include normalized distribution names. Default reports structural positions instead, for privacy. |
 | `--format json` | Emit versioned JSON to stdout; default human-readable text. |
+
+## Verify reviewed artifact bytes (optional)
+
+Supply each authorized local file with its intended current-pin distribution name; no filename inference, archive parsing, install, extraction, execution, network request or scanning occurs. Multiple mappings to one pin can be used for alternative artifacts. The audit compares actual SHA-256 bytes to any hash in that pin. A match only establishes equality against the declared digest, not package identity, safety or authenticity. Unknown names and unreadable, unstable or oversized files fail closed with exit 2; a missing hash or digest mismatch is an error with exit 1. No file path, digest, or byte content appears in reports. Names remain hidden unless explicitly requested.
+
+Linux/macOS:
+
+```sh
+python lock_audit.py examples/artifact/pyproject.toml examples/artifact/pins.txt --artifact demo-library examples/artifact/sample.txt --format json
+````
+
+Windows (PowerShell):
+
+```powershell
+.\.venv\Scripts\python.exe lock_audit.py examples\artifact\pyproject.toml examples\artifact\pins.txt --artifact demo-library examples\artifact\sample.txt --format json
+````
+
+This fixture is opaque text, not an installable package. The optional summary `artifact_counts` reports supplied, matched, mismatched, and no-declared-hash totals; null on incomplete input. It is absent without the flag. Up to 32 artifacts, 64 MiB each, 256 MiB combined; ordinary files only, streamed with bounded memory. Non-verified pins remain outside this feature's scope.
 
 ## Supported format
 
@@ -129,6 +149,8 @@ Pre-release pins are only accepted when the selected requirement explicitly enab
 
 | Code | Level | Meaning | Review |
 |---|---|---|---|
+| ARTIFACT001 | Error | Mapped pin has no declared SHA-256 hash | Obtain a reviewed digest. |
+| ARTIFACT002 | Error | Supplied bytes match no hash for the mapped pin | Review the approved artifact and intended mapping. |
 | LOCK001 | Error | Direct declaration lacks an exact pin | Update the reviewed pins to cover the declared dependency. |
 | LOCK002 | Error | Pin falls outside the declaration or prerelease policy | Reconcile the version range with the reviewed exact version. |
 | LOCK003 | Warning | Declaration includes dependency extras | Check the extra-specific transitive dependencies through a separate authorized process. |
@@ -198,7 +220,7 @@ JSON reports have a `schema` number, `complete`, `counts`, `selected_extra_count
 - No recursive scanning, includes, credential lookup, environment inspection or interpolation.
 - Ordinary files and directories only. Symbolic links and reparse points are rejected; Windows UNC/device paths are unsupported. Mapped or mounted network filesystems are outside intended use. Stable file metadata is checked without claiming snapshot isolation from concurrent directory swaps.
 - At most 4 MiB per file, 10,000 selected declarations/pins/groups, 50,000 physical lock lines, 16,384-character logical lock records, 4,096-character declaration strings, 200-character names, 256-character versions and 128 hash tokens per record. Inputs must be UTF-8 (BOM allowed), with LF or CRLF line boundaries for lock text.
-- Does not evaluate platform/Python version markers, package extras/transitive closure, unselected groups, dependency groups defined by other tools, build-system requirements, Poetry/uv/Pipenv/PEP 751 lock structures, package index identity, available artifacts, signatures, vulnerability status, licenses or actual hash integrity.
+- Does not evaluate platform/Python version markers, package extras/transitive closure, unselected groups, dependency groups defined by other tools, build-system requirements, Poetry/uv/Pipenv/PEP 751 lock structures, package index identity, available artifacts, signatures, vulnerability status, licenses or actual hash integrity of files not explicitly supplied.
 - A pass is a consistency result, not proof of a complete dependency graph or security.
 
 ## Testing
@@ -220,6 +242,7 @@ requirements.txt                       pinned helper, with distribution digests
 tests/test_lock_audit.py               synthetic regression suite
 examples/pass/                        synthetic clean and previous-pin fixtures
 examples/groups/                      synthetic nested development group fixture
+examples/artifact/                    synthetic opaque byte verification fixture
 examples/review/                      synthetic review fixture
 docs/OPERATING_GUIDE.md                detailed operator guidance
 .github/workflows/tests.yml            multi-platform CI

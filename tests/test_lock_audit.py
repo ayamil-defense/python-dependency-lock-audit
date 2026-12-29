@@ -1,5 +1,6 @@
 import contextlib
 import io
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -450,6 +451,87 @@ class CliTests(unittest.TestCase):
     def test_control_char_rejected(self):
         self.lock.write_bytes(b"demo-lib==1\x00.2")
         self.assertEqual(self.cli()[0], 2)
+
+
+    def test_artifact_matches_multiple_declared_hashes(self):
+        artifact = self.lock.with_name("opaque-synthetic.bin")
+        artifact.write_bytes(b"synthetic\x00\xff")
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        self.lock.write_text(f"demo-lib==1.2 --hash=sha256:{HASH} --hash=sha256:{digest}\n", encoding="utf-8")
+        code, report = self.cli("--artifact", "Demo_Lib", str(artifact))
+        self.assertEqual((code, report["artifact_counts"]), (0, {
+            "supplied": 1, "matched": 1, "mismatched": 0, "no_declared_hash": 0}))
+        for raw in (digest, HASH, str(artifact), "demo-lib"):
+            self.assertNotIn(raw, json.dumps(report))
+        self.assertNotIn("artifact_counts", self.cli()[1])
+
+    def test_artifact_mismatch_and_names_opt_in(self):
+        artifact = self.lock.with_name("opaque-synthetic.bin")
+        artifact.write_bytes(b"changed")
+        self.lock.write_text(f"demo-lib==1.2 --hash=sha256:{HASH}\n", encoding="utf-8")
+        code, report = self.cli("--artifact", "demo-lib", str(artifact), "--show-names")
+        self.assertEqual((code, report["artifact_counts"]["mismatched"]), (1, 1))
+        self.assertEqual(report["findings"][0]["code"], "ARTIFACT002")
+        self.assertEqual(report["findings"][0]["package"], "demo-lib")
+        self.assertNotIn(str(artifact), json.dumps(report))
+
+    def test_artifact_missing_hash_is_error_even_without_require_hashes(self):
+        artifact = self.lock.with_name("opaque-synthetic.bin")
+        artifact.write_bytes(b"empty hashes")
+        code, report = self.cli("--artifact", "demo-lib", str(artifact))
+        self.assertEqual((code, report["findings"][0]["code"], report["artifact_counts"]["no_declared_hash"]),
+                         (1, "ARTIFACT001", 1))
+
+    def test_artifact_repeat_mapping(self):
+        first = self.lock.with_name("first.bin")
+        second = self.lock.with_name("second.bin")
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        hashes = " ".join("--hash=sha256:" + hashlib.sha256(q.read_bytes()).hexdigest() for q in (first, second))
+        self.lock.write_text(f"demo-lib==1.2 {hashes}\n", encoding="utf-8")
+        code, report = self.cli("--artifact", "demo-lib", str(first), "--artifact", "demo-lib", str(second))
+        self.assertEqual((code, report["artifact_counts"]["matched"]), (0, 2))
+
+    def test_artifact_unknown_mapping_rejects_before_reads(self):
+        with patch.object(a, "hash_local_artifact") as hash_read:
+            code, report = self.cli("--artifact", "demo-lib", "unused", "--artifact", "unknown", "unused")
+        self.assertEqual((code, report["complete"], report["artifact_counts"]), (2, False, None))
+        hash_read.assert_not_called()
+
+    def test_artifact_missing_path_is_sanitized(self):
+        path = self.lock.with_name("PRIVATE-FILENAME.bin")
+        code, report = self.cli("--artifact", "demo-lib", str(path))
+        self.assertEqual((code, report["input_error"]["source"], report["artifact_counts"]), (2, "artifact", None))
+        self.assertNotIn("PRIVATE-FILENAME", json.dumps(report))
+
+    def test_artifact_directory_rejected(self):
+        self.assertEqual(self.cli("--artifact", "demo-lib", str(self.lock.parent))[0], 2)
+
+    def test_artifact_symlink_rejected(self):
+        artifact = self.lock.with_name("link.bin")
+        try:
+            artifact.symlink_to(self.lock)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links unavailable")
+        self.assertEqual(self.cli("--artifact", "demo-lib", str(artifact))[0], 2)
+
+    def test_artifact_count_limit(self):
+        with patch.object(a, "MAX_ARTIFACTS", 1):
+            code, report = self.cli("--artifact", "demo-lib", str(self.lock), "--artifact", "demo-lib", str(self.lock))
+        self.assertEqual((code, report["artifact_counts"]), (2, None))
+
+    def test_artifact_byte_budget(self):
+        artifact = self.lock.with_name("opaque-synthetic.bin")
+        artifact.write_bytes(b"12345")
+        with patch.object(a, "MAX_ARTIFACT_BYTES", 4):
+            self.assertEqual(self.cli("--artifact", "demo-lib", str(artifact))[0], 2)
+
+    def test_artifact_aggregate_budget(self):
+        artifact = self.lock.with_name("opaque-synthetic.bin")
+        artifact.write_bytes(b"12345")
+        with patch.object(a, "MAX_TOTAL_ARTIFACT_BYTES", 9):
+            code, report = self.cli("--artifact", "demo-lib", str(artifact), "--artifact", "demo-lib", str(artifact))
+        self.assertEqual((code, report["findings"], report["artifact_counts"]), (2, [], None))
 
 
 if __name__ == "__main__":
