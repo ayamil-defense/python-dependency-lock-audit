@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0 — 2026-12-30
+
+- Add optional `--baseline-manifest PATH` declaration drift review: added, removed and changed normalized selected-declaration multisets, warning gate, optional aggregate counts and sanitized findings.
+- Preserve default report shape and existing lock/artifact checks. Apply identical extra/group selectors to both validated manifests. Add synthetic CLI example, regression tests and Windows instructions; no package resolution or external lookup.
+
 ## 1.3.0 — 2026-12-29
 
 - Add opt-in operator-mapped local artifact integrity checks against current-pin SHA-256 declarations, with bounded streaming, explicit limits, sanitized findings, and unchanged default report schema.

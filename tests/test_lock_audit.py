@@ -534,5 +534,84 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, report["findings"], report["artifact_counts"]), (2, [], None))
 
 
+    def test_manifest_drift_changed_but_same_pin(self):
+        prior = self.lock.with_name("prior.toml")
+        prior.write_text(MANIFEST.replace(">=1,<2", ">=1,<3"), encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual((code, report["manifest_drift_counts"]), (0, {
+            "added": 0, "removed": 0, "changed": 1, "unchanged": 0}))
+        self.assertEqual(report["findings"][0]["code"], "DECL003")
+        self.assertEqual(self.cli("--baseline-manifest", str(prior), "--fail-on", "warning")[0], 1)
+        self.assertNotIn("manifest_drift_counts", self.cli()[1])
+        for raw in ("demo-lib", str(prior), ">=1,<3", ">=1,<2"):
+            self.assertNotIn(raw, json.dumps(report))
+
+    def test_manifest_drift_add_and_remove(self):
+        prior = self.lock.with_name("prior.toml")
+        prior.write_text(MANIFEST.replace("demo-lib", "previous-demo"), encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior), "--show-names")
+        self.assertEqual((code, report["manifest_drift_counts"]), (0, {
+            "added": 1, "removed": 1, "changed": 0, "unchanged": 0}))
+        self.assertEqual([item["code"] for item in report["findings"]], ["DECL001", "DECL002"])
+        self.assertEqual([item["package"] for item in report["findings"]], ["demo-lib", "previous-demo"])
+
+    def test_manifest_drift_normalized_order_and_case(self):
+        prior = self.lock.with_name("prior.toml")
+        prior.write_text(MANIFEST.replace("demo-lib>=1,<2", "Demo_Lib<2.0,>=1.0"), encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual((code, report["manifest_drift_counts"]["unchanged"], report["findings"]), (0, 1, []))
+
+    def test_manifest_drift_duplicate_multiplicity(self):
+        prior = self.lock.with_name("prior.toml")
+        prior.write_text(MANIFEST.replace('"demo-lib>=1,<2"', '"demo-lib>=1,<2", "demo-lib>=1,<2"'), encoding="utf-8")
+        _, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual(report["manifest_drift_counts"]["changed"], 1)
+
+    def test_manifest_drift_dependency_extra_changes(self):
+        prior = self.lock.with_name("prior.toml")
+        prior.write_text(MANIFEST.replace("demo-lib", "demo-lib[feature]"), encoding="utf-8")
+        _, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual(report["manifest_drift_counts"]["changed"], 1)
+
+    def test_manifest_drift_optional_and_group_selected_scope(self):
+        prior = self.lock.with_name("prior.toml")
+        extra = '[project.optional-dependencies]\nreport=["demo-lib<2"]\n[dependency-groups]\ndev=["demo-lib>=1"]\nunused=["unseen"]\n'
+        self.manifest.write_text(MANIFEST + extra, encoding="utf-8")
+        prior.write_text(MANIFEST + extra.replace("demo-lib<2", "demo-lib<3").replace("unseen", "other"), encoding="utf-8")
+        _, report = self.cli("--baseline-manifest", str(prior), "--extra", "report", "--group", "dev")
+        self.assertEqual(report["manifest_drift_counts"]["changed"], 1)
+        _, report = self.cli("--baseline-manifest", str(prior), "--group", "dev")
+        self.assertEqual(report["manifest_drift_counts"]["unchanged"], 1)
+
+    def test_manifest_drift_missing_selected_group_fails_closed(self):
+        prior = self.lock.with_name("prior.toml")
+        self.manifest.write_text(MANIFEST + '[dependency-groups]\ndev=["demo-lib<2"]\n', encoding="utf-8")
+        prior.write_text(MANIFEST, encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior), "--group", "dev")
+        self.assertEqual((code, report["complete"], report["manifest_drift_counts"],
+                          report["input_error"]["source"]), (2, False, None, "baseline-manifest"))
+
+    def test_manifest_drift_unsupported_old_manifest_sanitized(self):
+        prior = self.lock.with_name("PRIVATE-MANIFEST.toml")
+        prior.write_text(MANIFEST.replace("demo-lib>=1,<2", "demo-lib @ https://private.invalid/secret"), encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual((code, report["findings"], report["counts"], report["manifest_drift_counts"]), (2, [], None, None))
+        for raw in ("private.invalid", "PRIVATE-MANIFEST"):
+            self.assertNotIn(raw, json.dumps(report))
+
+    def test_manifest_drift_missing_baseline(self):
+        prior = self.lock.with_name("absent.toml")
+        code, report = self.cli("--baseline-manifest", str(prior))
+        self.assertEqual((code, report["input_error"]["source"]), (2, "baseline-manifest"))
+
+    def test_manifest_drift_and_lock_drift_independent(self):
+        prior = self.lock.with_name("prior.toml")
+        old = self.lock.with_name("old.txt")
+        prior.write_text(MANIFEST.replace(">=1,<2", ">=1,<3"), encoding="utf-8")
+        old.write_text("demo-lib==1.1\n", encoding="utf-8")
+        code, report = self.cli("--baseline-manifest", str(prior), "--baseline-lock", str(old))
+        self.assertEqual((code, report["manifest_drift_counts"]["changed"], report["baseline_counts"]["upgraded"]), (0, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

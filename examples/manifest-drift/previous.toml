@@ -1,0 +1,4 @@
+[project]
+name = "synthetic-drift-review"
+version = "0.0.0"
+dependencies = ["demo-library>=1,<3"]

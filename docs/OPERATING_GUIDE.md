@@ -16,6 +16,16 @@ Pass an explicitly authorized local artifact with `--artifact NAME PATH`. Repeat
 
 The synthetic text fixture exits 0. A mismatch or missing pin hash exits 1; unknown pin, unreadable/unstable artifact, link or exceeded byte budget exits 2. Maximum 32 explicit artifacts, each 64 MiB, total 256 MiB. Reports show positional findings and aggregate counts, not paths, digest values, file bytes or package names unless names are requested. A match is not proof of package provenance, identity or safety.
 
+## Compare selected declarations with a previous manifest
+
+To check policy changes even when lock versions have not moved, provide `--baseline-manifest PATH`. Use exactly the same selected optional and development groups for both snapshots. Both snapshots are parsed and validated; an unsupported baseline or absent selected group gives an incomplete audit.
+
+```powershell
+.\.venv\Scripts\python.exe lock_audit.py examples\manifest-drift\pyproject.toml examples\manifest-drift\pins.txt --baseline-manifest examples\manifest-drift\previous.toml --fail-on warning --format json
+```
+
+The fixture reports one changed declaration; exit 1 with the warning gate. Counts are by normalized name, not individual declarations. Parsed specifier sets, requested extras and duplicate multiplicity are compared without inferring range equivalence or behavior. Reports omit raw values and paths. This complements the existing baseline lock comparison and does not infer upgrades, risk or resolution results from declaration changes.
+
 ## 2 · Select the review policy
 
 Run a base check:

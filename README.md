@@ -1,6 +1,6 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.3.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
@@ -20,6 +20,7 @@ When a maintainer changes a direct dependency range, a separately maintained set
 | Version consistency | Pinned PEP 440 versions satisfy selected literal ranges and prerelease policy | Availability, compatibility beyond version constraints, or freshness |
 | Hash declarations | SHA-256 strings are syntactically valid and required consistently | Actual bytes unless separately supplied; hash provenance or authenticity |
 | Artifact bytes | Optional explicit operator-mapped files compared with declared SHA-256 hashes | Artifact metadata, provenance, safety, or authenticity |
+| Declaration drift | Optional prior manifest: selected direct declarations added, removed or changed | Intent, full dependency resolution or relative safety of changes |
 | Baseline drift | Optional previous pin comparison: additions, removals, version changes and same-version hash-set changes | Intent, package safety, authenticity or upgrade suitability |
 | Scope | Only explicit, bounded local files | Platform markers, dynamic metadata, tool-specific lock formats |
 
@@ -65,6 +66,7 @@ Flags:
 | Flag | Behavior |
 |---|---|
 | `--artifact NAME PATH` | Verify one explicit local opaque file against SHA-256 hashes declared for a named current pin; repeat as needed. |
+| `--baseline-manifest PATH` | Compare selected declarations against one explicitly supplied earlier manifest. Reports warnings for added, removed or changed normalized declarations. |
 | `--baseline-lock PATH` | Review changes against one explicit prior pin file, using the same bounded parser. All drift findings are warnings. |
 | `--group NAME` | Include a selected local PEP 735 dependency group (repeatable), expanding literal includes in order. |
 | `--extra NAME` | Include one declared optional group; repeat for multiple groups. Base dependencies always included. |
@@ -91,6 +93,26 @@ Windows (PowerShell):
 ````
 
 This fixture is opaque text, not an installable package. The optional summary `artifact_counts` reports supplied, matched, mismatched, and no-declared-hash totals; null on incomplete input. It is absent without the flag. Up to 32 artifacts, 64 MiB each, 256 MiB combined; ordinary files only, streamed with bounded memory. Non-verified pins remain outside this feature's scope.
+
+## Compare selected declaration changes (optional)
+
+A lock pin can remain unchanged while its allowed version range, requested extras, or direct dependency scope shifts. Use `--baseline-manifest PATH` to flag these policy changes before review. Both manifests are parsed with the same explicitly chosen `--extra` and `--group` flags; missing selected groups or unsupported prior input fail closed with exit 2.
+
+Linux/macOS:
+
+```sh
+python lock_audit.py examples/manifest-drift/pyproject.toml examples/manifest-drift/pins.txt --baseline-manifest examples/manifest-drift/previous.toml --fail-on warning --format json
+```
+
+Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe lock_audit.py examples\manifest-drift\pyproject.toml examples\manifest-drift\pins.txt --baseline-manifest examples\manifest-drift\previous.toml --fail-on warning --format json
+```
+
+The synthetic example exits 1 because one declaration changed, even though its current pin still satisfies the current manifest. All declared changes are warnings; the default error gate alone may exit 0. Each distinct normalized distribution is counted once in exactly one category: added, removed, changed, or unchanged. The comparison uses a multiset of parsed specifier sets and normalized requested extras, retaining repeated declarations. Order, whitespace, normalized name spelling and the packaging parser's specifier equality are ignored. It does not prove logical equivalence of arbitrary version ranges or classify them as stricter/looser. Moving an identical declaration between already selected sections does not count as a change by itself.
+
+Only with this flag, JSON adds `manifest_drift_counts`, null on incomplete audit. Reports contain positional metadata and aggregate counts, not raw requirements or paths; names require `--show-names`. It can be combined with `--baseline-lock` and artifact review. Review changes in your authorized manifests separately; no resolution, install or network lookup occurs.
 
 ## Supported format
 
@@ -151,6 +173,9 @@ Pre-release pins are only accepted when the selected requirement explicitly enab
 |---|---|---|---|
 | ARTIFACT001 | Error | Mapped pin has no declared SHA-256 hash | Obtain a reviewed digest. |
 | ARTIFACT002 | Error | Supplied bytes match no hash for the mapped pin | Review the approved artifact and intended mapping. |
+| DECL001 | Warning | New selected direct declaration | Confirm intended dependency scope. |
+| DECL002 | Warning | Selected direct declaration removed | Confirm intentional removal. |
+| DECL003 | Warning | Constraint, requested extra or declaration count changed | Review the old and new manifest. |
 | LOCK001 | Error | Direct declaration lacks an exact pin | Update the reviewed pins to cover the declared dependency. |
 | LOCK002 | Error | Pin falls outside the declaration or prerelease policy | Reconcile the version range with the reviewed exact version. |
 | LOCK003 | Warning | Declaration includes dependency extras | Check the extra-specific transitive dependencies through a separate authorized process. |
@@ -243,6 +268,7 @@ tests/test_lock_audit.py               synthetic regression suite
 examples/pass/                        synthetic clean and previous-pin fixtures
 examples/groups/                      synthetic nested development group fixture
 examples/artifact/                    synthetic opaque byte verification fixture
+examples/manifest-drift/              synthetic declaration-drift fixture
 examples/review/                      synthetic review fixture
 docs/OPERATING_GUIDE.md                detailed operator guidance
 .github/workflows/tests.yml            multi-platform CI

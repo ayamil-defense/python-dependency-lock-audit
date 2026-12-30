@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict, dataclass
 import json
 import hashlib
@@ -19,7 +20,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -474,12 +475,51 @@ def verify_artifacts(requested, locked, *, show_names=False):
     return findings, counts
 
 
+def compare_manifest_baseline(previous, current, *, show_names=False):
+    """Compare selected declaration multisets without resolving or inferring ranges."""
+    def index(records, role):
+        groups = {}
+        for declaration in records:
+            req = declaration.requirement
+            extras = frozenset(normalized_name(extra, role, declaration.location)
+                               for extra in req.extras)
+            # Packaging equality normalizes specifier order and supported version spellings.
+            # Retain repeated declarations: do not conflate separate literal constraints.
+            signature = (frozenset(req.specifier), extras)
+            if declaration.name not in groups:
+                groups[declaration.name] = (Counter(), declaration.location)
+            groups[declaration.name][0][signature] += 1
+        return groups
+
+    before, after = index(previous, "baseline-manifest"), index(current, "manifest")
+    counts = dict.fromkeys(("added", "removed", "changed", "unchanged"), 0)
+    findings = []
+    def add(code, category, name, location, advice):
+        counts[category] += 1
+        findings.append(Finding(code, "warning", location, None, advice,
+                                name if show_names else None))
+    for name in sorted(before.keys() | after.keys()):
+        old, new = before.get(name), after.get(name)
+        if old is None:
+            add("DECL001", "added", name, new[1], "New selected direct declaration; confirm the manifest change.")
+        elif new is None:
+            add("DECL002", "removed", name, "baseline manifest: " + old[1],
+                "Selected direct declaration removed; confirm intended scope.")
+        elif old[0] != new[0]:
+            add("DECL003", "changed", name, new[1],
+                "Selected constraint, requested extra or declaration count changed; review the old and new manifest.")
+        else:
+            counts["unchanged"] += 1
+    return findings, counts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="explicit authorized pyproject.toml path")
     parser.add_argument("lock", type=Path, help="explicit authorized narrow pinned requirements file")
     parser.add_argument("--artifact", nargs=2, action="append", default=[], metavar=("NAME", "PATH"),
                         help="check explicit local artifact bytes against a named current pin; repeat")
+    parser.add_argument("--baseline-manifest", type=Path, help="compare selected declarations with one explicit earlier manifest")
     parser.add_argument("--baseline-lock", type=Path, help="compare one explicit older pin file; report review warnings for drift")
     parser.add_argument("--extra", action="append", default=[], help="include one named optional dependency group; repeat")
     parser.add_argument("--group", action="append", default=[], help="include a named local PEP 735 dependency group; repeat")
@@ -496,6 +536,7 @@ def main(argv=None):
     failure = None
     baseline_counts = None
     artifact_counts = None
+    manifest_drift_counts = None
     try:
         if Requirement is None:
             raise InputError("tool", None, "install the pinned packaging dependency first")
@@ -511,12 +552,21 @@ def main(argv=None):
                                 direct_only=args.direct_only, show_names=args.show_names)
         if args.baseline_lock is not None:
             findings.extend(drift)
+        if args.baseline_manifest is not None:
+            try:
+                prior_declarations, _ = parse_manifest(read_text(args.baseline_manifest, "baseline-manifest"),
+                                                       args.extra, args.group)
+            except InputError as exc:
+                raise InputError("baseline-manifest", exc.location, exc.reason) from exc
+            declaration_drift, manifest_drift_counts = compare_manifest_baseline(
+                prior_declarations, declarations, show_names=args.show_names)
+            findings.extend(declaration_drift)
         if args.artifact:
             artifact_findings, artifact_counts = verify_artifacts(args.artifact, locked, show_names=args.show_names)
             findings.extend(artifact_findings)
     except InputError as exc:
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
-        findings, counts, baseline_counts, artifact_counts = [], None, None, None
+        findings, counts, baseline_counts, artifact_counts, manifest_drift_counts = [], None, None, None, None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
     if args.format == "json":
@@ -524,6 +574,8 @@ def main(argv=None):
                           "selected_extra_count": selected, "severity": severity,
                           "findings": [asdict(f) for f in findings], "input_error": failure,
                           "exit_code": exit_code}
+        if args.baseline_manifest is not None:
+            report["manifest_drift_counts"] = manifest_drift_counts
         if args.artifact:
             report["artifact_counts"] = artifact_counts
         if args.baseline_lock is not None:
@@ -545,6 +597,8 @@ def main(argv=None):
             print(f"Selected dependency groups: {len({canonicalize_name(name) for name in args.group})}.")
         if artifact_counts is not None:
             print("Artifacts: " + "; ".join(f"{key}={value}" for key, value in artifact_counts.items()) + ".")
+        if manifest_drift_counts is not None:
+            print("Manifest drift: " + "; ".join(f"{key}={value}" for key, value in manifest_drift_counts.items()) + ".")
         if baseline_counts is not None:
             print("Baseline drift: " + "; ".join(f"{key}={value}" for key, value in baseline_counts.items()) + ".")
     return exit_code
