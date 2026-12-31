@@ -1,6 +1,6 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.4.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
@@ -286,3 +286,8 @@ CHANGELOG.md                           version history
 - [Packaging 26.4 distribution fingerprints](https://pypi.org/project/packaging/26.4/)
 
 Developed by [Ayamil](https://ayamilcoders.com/) [Defense](https://github.com/ayamil-defense).
+
+
+## Cross-pin declared hash reuse
+
+Use `--review-hash-reuse` with the normal explicit local manifest and lock paths. HASH001 flags each distinct pin using a SHA-256 value declared by at least one other pin, once per affected pin. The optional JSON object `hash_reuse_counts` reports distinct declared values, reused values and affected pins; no digest is emitted. Repeated identical tokens inside one pin are not cross-pin reuse. These warnings are review prompts, not proof of tampering or incorrect provenance. Add `--fail-on warning` to gate a release on review findings.

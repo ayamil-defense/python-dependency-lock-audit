@@ -102,3 +102,7 @@ python lock_audit.py examples/review/pyproject.toml examples/review/pins.txt --r
 ```
 
 The last command intentionally returns 1. Retain synthetic regression cases for the supported parser subset. Do not widen the scope into package retrieval, credential parsing, external scanning, automated package modification or execution. Follow the official specifications linked in the main README.
+
+### Cross-pin hash review
+
+Add `--review-hash-reuse` to the usual command; treat HASH001 as a review prompt. No hashes or unrequested names are printed, and no artifact is read unless explicitly supplied using the existing artifact option.

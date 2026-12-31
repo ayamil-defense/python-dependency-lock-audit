@@ -20,7 +20,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -370,6 +370,22 @@ def audit(declarations, locked, *, require_hashes=False, direct_only=False, show
                       "pins_with_hashes": sum(bool(pin.hashes) for pin in locked.values())}
 
 
+def review_hash_reuse(locked, *, show_names=False):
+    """Review exact declared digest reuse between distinct normalized pins."""
+    ownership = Counter(digest for pin in locked.values() for digest in pin.hashes)
+    reused = {digest for digest, count in ownership.items() if count > 1}
+    findings = [
+        Finding("HASH001", "warning", "lock", pin.line,
+                "A declared SHA-256 value also occurs on another pin; review the artifact mapping.",
+                pin.name if show_names else None)
+        for pin in sorted(locked.values(), key=lambda x: x.line)
+        if pin.hashes & reused
+    ]
+    return findings, {"distinct_declared_hashes": len(ownership),
+                      "reused_hashes": len(reused),
+                      "affected_pins": len(findings)}
+
+
 def compare_baseline(previous, current, *, show_names=False):
     """Review two explicit parsed pin inventories; never resolve or verify artifacts."""
     counts = dict.fromkeys(("added", "removed", "upgraded", "downgraded",
@@ -525,6 +541,7 @@ def main(argv=None):
     parser.add_argument("--group", action="append", default=[], help="include a named local PEP 735 dependency group; repeat")
     parser.add_argument("--require-hashes", action="store_true", help="require at least one SHA-256 declaration per pin, even when none are hashed")
     parser.add_argument("--direct-only", action="store_true", help="reject pins beyond selected direct declarations")
+    parser.add_argument("--review-hash-reuse", action="store_true", help="review declared SHA-256 reuse across distinct pins")
     parser.add_argument("--show-names", action="store_true", help="include normalized package names (may be private)")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--fail-on", choices=("error", "warning"), default="error")
@@ -537,6 +554,7 @@ def main(argv=None):
     baseline_counts = None
     artifact_counts = None
     manifest_drift_counts = None
+    hash_reuse_counts = None
     try:
         if Requirement is None:
             raise InputError("tool", None, "install the pinned packaging dependency first")
@@ -561,12 +579,16 @@ def main(argv=None):
             declaration_drift, manifest_drift_counts = compare_manifest_baseline(
                 prior_declarations, declarations, show_names=args.show_names)
             findings.extend(declaration_drift)
+        if args.review_hash_reuse:
+            reuse_findings, hash_reuse_counts = review_hash_reuse(locked, show_names=args.show_names)
+            findings.extend(reuse_findings)
         if args.artifact:
             artifact_findings, artifact_counts = verify_artifacts(args.artifact, locked, show_names=args.show_names)
             findings.extend(artifact_findings)
     except InputError as exc:
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
         findings, counts, baseline_counts, artifact_counts, manifest_drift_counts = [], None, None, None, None
+        hash_reuse_counts = None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
     if args.format == "json":
@@ -574,6 +596,8 @@ def main(argv=None):
                           "selected_extra_count": selected, "severity": severity,
                           "findings": [asdict(f) for f in findings], "input_error": failure,
                           "exit_code": exit_code}
+        if args.review_hash_reuse:
+            report["hash_reuse_counts"] = hash_reuse_counts
         if args.baseline_manifest is not None:
             report["manifest_drift_counts"] = manifest_drift_counts
         if args.artifact:
@@ -595,6 +619,8 @@ def main(argv=None):
             print(f"Pins with hashes: {counts['pins_with_hashes']}; errors: {severity['error']}; warnings: {severity['warning']}.")
         if args.group and failure is None:
             print(f"Selected dependency groups: {len({canonicalize_name(name) for name in args.group})}.")
+        if hash_reuse_counts is not None:
+            print("Hash reuse: " + "; ".join(f"{key}={value}" for key, value in hash_reuse_counts.items()) + ".")
         if artifact_counts is not None:
             print("Artifacts: " + "; ".join(f"{key}={value}" for key, value in artifact_counts.items()) + ".")
         if manifest_drift_counts is not None:

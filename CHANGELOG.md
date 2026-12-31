@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0 — 2026-12-31
+
+- Add opt-in `--review-hash-reuse`: exact cross-pin declared SHA-256 reuse, sanitized per-pin review warnings and counts. Default behavior and schema unchanged; no digest or artifact provenance claims.
+
 ## 1.4.0 — 2026-12-30
 
 - Add optional `--baseline-manifest PATH` declaration drift review: added, removed and changed normalized selected-declaration multisets, warning gate, optional aggregate counts and sanitized findings.
