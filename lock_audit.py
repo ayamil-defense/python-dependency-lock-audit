@@ -20,7 +20,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -99,12 +99,14 @@ def read_text(path: Path, role: str) -> str:
             opened = os.fstat(stream.fileno())
             if (not stat.S_ISREG(opened.st_mode) or is_reparse(opened)
                     or opened.st_size > MAX_FILE_BYTES
-                    or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                    or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)
+                    != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)):
                 raise InputError(role, None, "file changed or was too large")
             data = stream.read(MAX_FILE_BYTES + 1)
             after = os.fstat(stream.fileno())
             if (len(data) > MAX_FILE_BYTES or len(data) != opened.st_size
-                    or (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns)):
+                    or (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                    != (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)):
                 raise InputError(role, None, "file changed or was too large")
         source = data.decode("utf-8-sig")
         if any(ord(c) < 32 and c not in "\t\n\r" for c in source):
@@ -589,6 +591,7 @@ def main(argv=None):
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
         findings, counts, baseline_counts, artifact_counts, manifest_drift_counts = [], None, None, None, None
         hash_reuse_counts = None
+        selected = None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
     if args.format == "json":

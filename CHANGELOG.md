@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2027-01-01
+
+- Strengthen manifest/pin input consistency checks across pre-open and post-read metadata, and clear selected-extra count on incomplete analysis. Add synthetic regression coverage.
+
 ## 1.5.0 — 2026-12-31
 
 - Add opt-in `--review-hash-reuse`: exact cross-pin declared SHA-256 reuse, sanitized per-pin review warnings and counts. Default behavior and schema unchanged; no digest or artifact provenance claims.

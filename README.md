@@ -1,6 +1,6 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.5.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.1-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
@@ -9,6 +9,9 @@
 > Ayamil Defense · Defensive software engineering. This utility reviews explicitly supplied, authorized local manifest, pin, optional baseline and optional artifact files. It never downloads or installs packages, resolves dependency graphs, runs package code, queries a vulnerability database, or modifies the inputs.
 
 [Quick start](#quick-start) · [Supported format](#supported-format) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
+
+
+Input consistency: the audit rejects observed size, modification or change-time drift between the pre-open and opened file and during reading. This is a basic consistency check, not a filesystem snapshot or a guarantee against concurrent replacement.
 
 ## Purpose
 
