@@ -2,7 +2,7 @@
 
 ## 1.5.1 — 2027-01-01
 
-- Strengthen manifest/pin input consistency checks across pre-open and post-read metadata, and clear selected-extra count on incomplete analysis. Add synthetic regression coverage.
+- Strengthen manifest/pin input consistency checks across pre-open and post-read metadata (Windows uses identity/size before opening and handle timestamps during reading), and clear selected-extra count on incomplete analysis. Add synthetic regression coverage.
 
 ## 1.5.0 — 2026-12-31
 

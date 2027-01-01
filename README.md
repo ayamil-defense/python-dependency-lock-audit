@@ -11,7 +11,7 @@
 [Quick start](#quick-start) · [Supported format](#supported-format) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
 
 
-Input consistency: the audit rejects observed size, modification or change-time drift between the pre-open and opened file and during reading. This is a basic consistency check, not a filesystem snapshot or a guarantee against concurrent replacement.
+Input consistency: the audit verifies opened file identity/size and compares modification and change times across opening on POSIX, and during the read on both POSIX and Windows. This is a basic consistency check, not a filesystem snapshot or a guarantee against concurrent replacement.
 
 ## Purpose
 
