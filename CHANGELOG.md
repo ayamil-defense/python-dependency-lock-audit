@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0 — 2027-01-02
+
+- Add explicit all-pin local artifact coverage gate with redacted deterministic findings and distinct pin counts; no artifact discovery or network access.
+
 ## 1.5.1 — 2027-01-01
 
 - Strengthen manifest/pin input consistency checks across pre-open and post-read metadata (Windows uses identity/size before opening and handle timestamps during reading), and clear selected-extra count on incomplete analysis. Add synthetic regression coverage.

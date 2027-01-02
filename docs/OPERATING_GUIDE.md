@@ -106,3 +106,12 @@ The last command intentionally returns 1. Retain synthetic regression cases for 
 ### Cross-pin hash review
 
 Add `--review-hash-reuse` to the usual command; treat HASH001 as a review prompt. No hashes or unrequested names are printed, and no artifact is read unless explicitly supplied using the existing artifact option.
+
+
+## Require complete artifact coverage (optional)
+
+Use `--require-artifact-coverage` with explicit repeated `--artifact NAME PATH` mappings to require at least one matching supplied artifact for **every current pin**, including unlisted/transitive pins. No filename or artifact discovery occurs. For example:
+
+    python lock_audit.py examples/artifact/pyproject.toml examples/artifact/pins.txt --artifact demo-library examples/artifact/sample.txt --require-artifact-coverage --format json
+
+JSON adds `artifact_coverage` with total, mapped, matched and unverified pin counts (distinct normalized distributions; duplicate mappings do not inflate coverage). If any pin is unverified, the command returns 1 with ARTIFACT003; individual mismatches remain errors even where another mapping matched. Input failures return 2 and null coverage. An empty lock has zero uncovered pins. The existing 32-artifact limit still applies; this is a bounded gate for small reviewed locks, not verification of every platform variant or artifact provenance. Without the flag behavior is unchanged.

@@ -20,7 +20,7 @@ try:
 except ImportError:
     Requirement = None
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PHYSICAL_LINES = 50_000
 MAX_RECORDS = 10_000
@@ -462,7 +462,7 @@ def hash_local_artifact(path, location, remaining):
         raise InputError(role, location, "cannot hash a bounded local artifact") from exc
 
 
-def verify_artifacts(requested, locked, *, show_names=False):
+def verify_artifacts(requested, locked, *, show_names=False, coverage=None):
     """Compare operator-mapped artifact bytes to hashes from the selected pin."""
     counts = dict.fromkeys(("supplied", "matched", "mismatched", "no_declared_hash"), 0)
     if len(requested) > MAX_ARTIFACTS:
@@ -476,6 +476,7 @@ def verify_artifacts(requested, locked, *, show_names=False):
         validated.append((loc, name, path))
     findings = []
     remaining = MAX_TOTAL_ARTIFACT_BYTES
+    matched_pins = set()
     for loc, name, path in validated:
         pin = locked[name]
         digest, size = hash_local_artifact(path, loc, remaining)
@@ -492,6 +493,15 @@ def verify_artifacts(requested, locked, *, show_names=False):
                                     name if show_names else None))
         else:
             counts["matched"] += 1
+            matched_pins.add(name)
+    if coverage is not None:
+        mapped = {name for _, name, _ in validated}
+        coverage.update(total_pins=len(locked), mapped_pins=len(mapped),
+                        matched_pins=len(matched_pins), unverified_pins=len(locked) - len(matched_pins))
+        for name in sorted(locked.keys() - matched_pins):
+            findings.append(Finding("ARTIFACT003", "error", "artifact coverage", locked[name].line,
+                                    "No supplied artifact matched a declared digest for this pin.",
+                                    name if show_names else None))
     return findings, counts
 
 
@@ -539,6 +549,8 @@ def main(argv=None):
     parser.add_argument("lock", type=Path, help="explicit authorized narrow pinned requirements file")
     parser.add_argument("--artifact", nargs=2, action="append", default=[], metavar=("NAME", "PATH"),
                         help="check explicit local artifact bytes against a named current pin; repeat")
+    parser.add_argument("--require-artifact-coverage", action="store_true",
+                        help="require at least one explicitly supplied matching artifact for every current pin")
     parser.add_argument("--baseline-manifest", type=Path, help="compare selected declarations with one explicit earlier manifest")
     parser.add_argument("--baseline-lock", type=Path, help="compare one explicit older pin file; report review warnings for drift")
     parser.add_argument("--extra", action="append", default=[], help="include one named optional dependency group; repeat")
@@ -557,6 +569,7 @@ def main(argv=None):
     failure = None
     baseline_counts = None
     artifact_counts = None
+    artifact_coverage = {} if args.require_artifact_coverage else None
     manifest_drift_counts = None
     hash_reuse_counts = None
     try:
@@ -586,13 +599,14 @@ def main(argv=None):
         if args.review_hash_reuse:
             reuse_findings, hash_reuse_counts = review_hash_reuse(locked, show_names=args.show_names)
             findings.extend(reuse_findings)
-        if args.artifact:
-            artifact_findings, artifact_counts = verify_artifacts(args.artifact, locked, show_names=args.show_names)
+        if args.artifact or args.require_artifact_coverage:
+            artifact_findings, artifact_counts = verify_artifacts(args.artifact, locked, show_names=args.show_names, coverage=artifact_coverage)
             findings.extend(artifact_findings)
     except InputError as exc:
         failure = {"source": exc.source, "location": exc.location, "message": exc.reason}
         findings, counts, baseline_counts, artifact_counts, manifest_drift_counts = [], None, None, None, None
         hash_reuse_counts = None
+        artifact_coverage = None
         selected = None
     severity = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if failure else int(bool(severity["error"] or (args.fail_on == "warning" and severity["warning"])))
@@ -605,8 +619,10 @@ def main(argv=None):
             report["hash_reuse_counts"] = hash_reuse_counts
         if args.baseline_manifest is not None:
             report["manifest_drift_counts"] = manifest_drift_counts
-        if args.artifact:
+        if args.artifact or args.require_artifact_coverage:
             report["artifact_counts"] = artifact_counts
+        if args.require_artifact_coverage:
+            report["artifact_coverage"] = artifact_coverage
         if args.baseline_lock is not None:
             report["baseline_counts"] = baseline_counts
         if args.group:
@@ -628,6 +644,8 @@ def main(argv=None):
             print("Hash reuse: " + "; ".join(f"{key}={value}" for key, value in hash_reuse_counts.items()) + ".")
         if artifact_counts is not None:
             print("Artifacts: " + "; ".join(f"{key}={value}" for key, value in artifact_counts.items()) + ".")
+        if artifact_coverage is not None:
+            print("Artifact coverage: " + "; ".join(f"{key}={value}" for key, value in artifact_coverage.items()) + ".")
         if manifest_drift_counts is not None:
             print("Manifest drift: " + "; ".join(f"{key}={value}" for key, value in manifest_drift_counts.items()) + ".")
         if baseline_counts is not None:

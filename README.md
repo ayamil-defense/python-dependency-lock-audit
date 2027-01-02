@@ -1,6 +1,6 @@
 # Python Dependency Lock Audit
 
-[![Version](https://img.shields.io/badge/version-1.5.1-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-334155?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Mode](https://img.shields.io/badge/Mode-offline%20read--only-178260?style=flat-square)](#scope)
 
@@ -294,3 +294,12 @@ Developed by [Ayamil](https://ayamilcoders.com/) [Defense](https://github.com/ay
 ## Cross-pin declared hash reuse
 
 Use `--review-hash-reuse` with the normal explicit local manifest and lock paths. HASH001 flags each distinct pin using a SHA-256 value declared by at least one other pin, once per affected pin. The optional JSON object `hash_reuse_counts` reports distinct declared values, reused values and affected pins; no digest is emitted. Repeated identical tokens inside one pin are not cross-pin reuse. These warnings are review prompts, not proof of tampering or incorrect provenance. Add `--fail-on warning` to gate a release on review findings.
+
+
+## Require complete artifact coverage (optional)
+
+Use `--require-artifact-coverage` with explicit repeated `--artifact NAME PATH` mappings to require at least one matching supplied artifact for **every current pin**, including unlisted/transitive pins. No filename or artifact discovery occurs. For example:
+
+    python lock_audit.py examples/artifact/pyproject.toml examples/artifact/pins.txt --artifact demo-library examples/artifact/sample.txt --require-artifact-coverage --format json
+
+JSON adds `artifact_coverage` with total, mapped, matched and unverified pin counts (distinct normalized distributions; duplicate mappings do not inflate coverage). If any pin is unverified, the command returns 1 with ARTIFACT003; individual mismatches remain errors even where another mapping matched. Input failures return 2 and null coverage. An empty lock has zero uncovered pins. The existing 32-artifact limit still applies; this is a bounded gate for small reviewed locks, not verification of every platform variant or artifact provenance. Without the flag behavior is unchanged.
